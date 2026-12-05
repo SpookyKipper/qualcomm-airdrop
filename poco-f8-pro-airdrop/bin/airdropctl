@@ -1266,7 +1266,7 @@ case "$cmd" in
     HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" "$OWLY_BIN" "$@"
     ;;
   *)
-    echo "Usage: airdropctl {status|preflight|test-stock-cycle|load|unload|start [ask|auto|send-only]|stop|toggle|set-mode <off|ask|auto|send-only>|set-config [--name .. --dir .. --channel .. --mac .. --speed max|fast|compatible --auto-start 0|1 --load-at-boot 0|1]|ensure-radio|release-radio|browse [secs]|send [--mac ..|--to ..] [--seconds N] [--url .. | files...]|accept|decline|cancel-send|cancel-receive|logs|owly|help}" >&2
+    echo "Usage: airdropctl {status|preflight|test-stock-cycle|load|unload|start [ask|auto|send-only]|stop|toggle|set-mode <off|ask|auto|send-only>|set-config [--name .. --dir .. --channel .. --mac .. --speed max|fast|compatible --auto-start 0|1]|ensure-radio|release-radio|browse [secs]|send [--mac ..|--to ..] [--seconds N] [--url .. | files...]|accept|decline|cancel-send|cancel-receive|logs|owly|help}" >&2
     exit 1
     ;;
 esac
