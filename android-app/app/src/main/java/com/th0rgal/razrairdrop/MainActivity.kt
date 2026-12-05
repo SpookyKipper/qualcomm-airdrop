@@ -779,12 +779,16 @@ private fun AirDropSettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Start on boot",
+                                    text = if (state.bootService) "Start on boot" else "Re-arm when root is back",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = palette.fgStrong,
                                 )
                                 Text(
-                                    text = "Restore receiving mode after reboot",
+                                    text = if (state.bootService) {
+                                        "Restore receiving mode after reboot"
+                                    } else {
+                                        "This phone has no boot-time root: the app starts AirDrop once you grant su"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = palette.fgMuted,
                                 )
