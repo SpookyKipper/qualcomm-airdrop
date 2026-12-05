@@ -7,8 +7,8 @@ index 1e0f251..63e40d7 100644
  	 * status header
  	 */
 +#ifdef NO_RX_PKT_HDR_TLV
-+	/* On Peach (NO_RX_PKT_HDR_TLV), non-raw Ethernet-decapped MSDUs have
-+	 * no 802.11 header TLV in the descriptor; skip silently without
++	/* On Peach/Kiwi (NO_RX_PKT_HDR_TLV), non-raw Ethernet-decapped MSDUs
++	 * have no 802.11 header TLV in the descriptor; skip silently without
 +	 * spamming hal_rx_desc_get_80211_hdr_be errors in softirq.
 +	 */
 +	DP_STATS_INC(dp_pdev, dropped.mon_rx_drop, 1);
