@@ -1,0 +1,1272 @@
+#!/system/bin/sh
+# Control CLI for POCO F8 Pro (annibale) Native AirDrop (RAM-only AWDL + owly).
+# Locked bootloader + per-session root: nothing is swapped at boot, there is no boot
+# service, and a reboot is the rollback. Root-only control, pre-flight checks and
+# automatic rollback to the stock Wi-Fi driver.
+# Compatible with Android mksh / Toybox POSIX sh.
+# Never modifies /vendor, /vendor_dlkm, or /boot.
+
+set -u
+
+PATH="/system/bin:/system/xbin:/product/bin:/vendor/bin:/data/adb/ksu/bin:${PATH:-}"
+export PATH
+
+SCRIPT_PATH="$0"
+if command -v readlink >/dev/null 2>&1; then
+  RESOLVED="$(readlink -f "$0" 2>/dev/null || true)"
+  [ -n "$RESOLVED" ] && SCRIPT_PATH="$RESOLVED"
+fi
+SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" 2>/dev/null && pwd)"
+MODDIR="$(cd "${SCRIPT_DIR:-.}/.." 2>/dev/null && pwd)"
+if [ ! -f "$MODDIR/module.prop" ] && [ -f "/data/adb/modules/poco-f8-pro-airdrop/module.prop" ]; then
+  MODDIR="/data/adb/modules/poco-f8-pro-airdrop"
+fi
+
+print_help() {
+  cat <<'EOF'
+airdropctl — POCO F8 Pro (annibale) Native AirDrop CLI (root)
+
+Usage:
+  airdropctl status                  Print live JSON status
+  airdropctl preflight               Verify device, kernel, stock .ko & deps
+  airdropctl test-stock-cycle        Verify stock driver unload/reload works
+  airdropctl load [--force]          Load patched AWDL driver into RAM (after gaining root)
+  airdropctl unload                  Restore stock Wi-Fi driver
+  airdropctl start [ask|auto|send-only]
+  airdropctl stop | toggle           Stop receiver/radio or toggle state
+  airdropctl set-mode <off|ask|auto|send-only>
+  airdropctl set-config [options]    Update & persist settings:
+      --name <STR>                   Device name shown to Apple devices
+      --dir <PATH>                   Download folder (default /sdcard/Download/AirDrop)
+      --channel <6|44|149>           AWDL channel (2.4 GHz ch 6, 5 GHz 44/149)
+      --mac <AA:BB:CC:DD:EE:FF>      AWDL virtual MAC
+      --speed <max|fast|compatible>  TX profile (max=65Mbps, fast=39Mbps, compatible=6Mbps)
+      --auto-start <0|1>             Re-arm AirDrop as soon as the app has root
+      --restore-on-off <0|1>         Auto-restore stock KO when AirDrop turns Off
+  airdropctl browse [secs]           Scan nearby AirDrop receivers (default 5s)
+  airdropctl send [options] [--] <file...> | --url <URL>
+      --to <NAME>                    Target device name
+      --mac <MAC>                    Target AWDL MAC address
+      --seconds <N>                  Discovery timeout in seconds (default 30)
+      --url <URL>                    Send a link instead of files
+  airdropctl accept | decline        Answer a pending incoming Ask request
+  airdropctl cancel-send             Abort an in-flight outgoing transfer
+  airdropctl cancel-receive          Abort an active or pending incoming transfer
+  airdropctl logs                    Show recent module/daemon logs
+  airdropctl owly <args...>          Run bundled owly binary with daemon HOME/state
+  airdropctl help | --help           Show this help
+
+Examples:
+  su -c "airdropctl status"
+  airdropctl set-mode auto
+  airdropctl set-config --channel 44 --speed max
+  airdropctl browse 10
+  airdropctl send --to "iPhone" /sdcard/Download/photo.jpg
+EOF
+}
+
+case "${1:-}" in
+  help|-h|--help)
+    print_help
+    exit 0
+    ;;
+esac
+
+if [ "$(id -u 2>/dev/null || echo 1)" -ne 0 ]; then
+  echo "ERROR: airdropctl must be run as root (in terminal: run 'su' first, or: su -c 'airdropctl $*')" >&2
+  exit 1
+fi
+
+RUN_DIR="/data/local/tmp/awdl"
+CFG_DIR="/data/adb/poco-f8-pro-airdrop"
+if [ ! -d /data/adb ] || ! mkdir -p "$CFG_DIR" 2>/dev/null; then
+  CFG_DIR="$RUN_DIR/config"
+  mkdir -p "$CFG_DIR"
+fi
+mkdir -p "$RUN_DIR" "$CFG_DIR/home" "$CFG_DIR/state"
+chmod 0700 "$RUN_DIR" 2>/dev/null || true
+chmod 0700 "$CFG_DIR" 2>/dev/null || true
+CFG_FILE="$CFG_DIR/config.env"
+PARAMS="/sys/module/qca_cld3_kiwi_v2/parameters"
+PEERS_FILE="$RUN_DIR/peers.txt"
+STATE_FILE="$RUN_DIR/state.json"
+PENDING_FILE="$RUN_DIR/pending.txt"
+LAST_ERR_FILE="$RUN_DIR/last_error.txt"
+EPHEMERAL_FLAG="$RUN_DIR/ephemeral_radio"
+PEER_NAMES_FILE="$RUN_DIR/peer_names.tsv"
+
+# Only ever execute / load files shipped inside the module directory.
+KO_PATH="$MODDIR/qca_cld3_kiwi_v2-awdl.ko"
+OWLY_BIN="$MODDIR/bin/owly"
+
+# Stock driver this build was ABI-verified against (OS4.0.6.0.XPKMIXM / kernel 6.6.118).
+STOCK_KO="/vendor_dlkm/lib/modules/qca_cld3_kiwi_v2.ko"
+STOCK_KO_SHA256="09624e34971205a162756615e7d632b73ff53eec7209f87160c7471dad9a70fd"
+REQUIRED_MODS="cfg80211 cnss2 cnss_nl cnss_prealloc cnss_utils hwid ipam qcom_iommu_util qcom_va_minidump sched_walt"
+LOAD_LOG="$RUN_DIR/load.log"
+
+# Defaults
+DEVICE_NAME="POCO F8 Pro"
+DOWNLOAD_DIR="/sdcard/Download/AirDrop"
+RECEIVE_MODE="off"
+PREFERRED_MODE="ask"
+AWDL_CHANNEL="6"
+AWDL_FREQ="2437"
+AWDL_MAC="02:17:f2:60:00:02"
+AUTO_START="0"
+RESTORE_ON_OFF="0"
+# AWDL data TX tuning (live-switchable):
+#   max        HT MCS7 (65 Mbps) + multi-packet A-MSDU   (default, verified with iPhone)
+#   fast       HT MCS4 (39 Mbps) + multi-packet A-MSDU   (more robust at longer range)
+#   compatible legacy OFDM 6 Mbps, one packet per frame  (slow, maximum compatibility)
+# Note: A-MSDU aggregation needs an HT/VHT PHY - legacy OFDM PPDUs cannot carry the
+# ~7.9 KB aggregated MPDUs, which is why "OFDM 24 + A-MSDU" broke sending.
+SPEED_PROFILE="max"
+
+normalize_channel() {
+  case "$AWDL_CHANNEL" in
+    6)   AWDL_FREQ="2437" ;;
+    44)  AWDL_FREQ="5220" ;;
+    149) AWDL_FREQ="5745" ;;
+    *)   AWDL_CHANNEL="6"; AWDL_FREQ="2437" ;;
+  esac
+}
+
+load_config() {
+  if [ -f "$CFG_FILE" ]; then
+    # shellcheck disable=SC1090
+    . "$CFG_FILE"
+  fi
+  normalize_channel
+}
+
+shell_quote() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+save_config() {
+  tmp="$CFG_FILE.tmp.$$"
+  {
+    printf 'DEVICE_NAME=%s\n' "$(shell_quote "$DEVICE_NAME")"
+    printf 'DOWNLOAD_DIR=%s\n' "$(shell_quote "$DOWNLOAD_DIR")"
+    printf 'RECEIVE_MODE=%s\n' "$(shell_quote "$RECEIVE_MODE")"
+    printf 'PREFERRED_MODE=%s\n' "$(shell_quote "$PREFERRED_MODE")"
+    printf 'AWDL_CHANNEL=%s\n' "$(shell_quote "$AWDL_CHANNEL")"
+    printf 'AWDL_FREQ=%s\n' "$(shell_quote "$AWDL_FREQ")"
+    printf 'AWDL_MAC=%s\n' "$(shell_quote "$AWDL_MAC")"
+    printf 'AUTO_START=%s\n' "$(shell_quote "$AUTO_START")"
+    printf 'RESTORE_ON_OFF=%s\n' "$(shell_quote "$RESTORE_ON_OFF")"
+    printf 'SPEED_PROFILE=%s\n' "$(shell_quote "$SPEED_PROFILE")"
+  } > "$tmp"
+  mv -f "$tmp" "$CFG_FILE"
+  chmod 0600 "$CFG_FILE" 2>/dev/null || true
+}
+
+json_escape() {
+  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n\r\t' '   '
+}
+
+set_error() {
+  printf '%s\n' "$1" > "$LAST_ERR_FILE"
+  chmod 0644 "$LAST_ERR_FILE" 2>/dev/null || true
+}
+
+clear_error() {
+  rm -f "$LAST_ERR_FILE"
+}
+
+read_pid() {
+  if [ -f "$1" ]; then
+    p="$(cat "$1" 2>/dev/null | tr -cd '0-9')"
+    if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+      printf '%s' "$p"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+stop_pidfile() {
+  pf="$1"
+  if p="$(read_pid "$pf")"; then
+    kill "$p" 2>/dev/null || true
+    i=0
+    while kill -0 "$p" 2>/dev/null && [ "$i" -lt 20 ]; do
+      sleep 0.1 2>/dev/null || sleep 1
+      i=$((i + 1))
+    done
+    kill -9 "$p" 2>/dev/null || true
+  fi
+  rm -f "$pf"
+}
+
+start_daemon() {
+  read_pid "$RUN_DIR/airdropd.pid" >/dev/null && return 0
+  [ -x "$MODDIR/bin/airdropd" ] || return 0
+  : > "$RUN_DIR/airdropd.log"
+  chmod 0644 "$RUN_DIR/airdropd.log" 2>/dev/null || true
+  CTL="$MODDIR/bin/airdropctl" RUN_DIR="$RUN_DIR" \
+    nohup "$MODDIR/bin/airdropd" </dev/null >> "$RUN_DIR/airdropd.log" 2>&1 &
+}
+
+is_driver_loaded() {
+  [ -e "$PARAMS/awdl_enable" ]
+}
+
+is_awdl_enabled() {
+  [ -r "$PARAMS/awdl_status" ] && grep -q 'enabled=1' "$PARAMS/awdl_status" 2>/dev/null
+}
+
+is_softap_active() {
+  if [ -d /sys/class/net/wlan2 ]; then
+    if ip link show dev wlan2 2>/dev/null | grep -qE '[<,]UP[,>]'; then
+      return 0
+    fi
+    if [ -r /sys/class/net/wlan2/operstate ] && [ "$(cat /sys/class/net/wlan2/operstate 2>/dev/null)" = "up" ]; then
+      return 0
+    fi
+  fi
+  if pidof hostapd >/dev/null 2>&1 || pgrep -x hostapd >/dev/null 2>&1; then
+    return 0
+  fi
+  return 1
+}
+
+notify_app_state() {
+  _st="$(cat "$STATE_FILE" 2>/dev/null)"
+  am broadcast -a com.th0rgal.razrairdrop.ACTION_STATE_CHANGED \
+    -n com.th0rgal.razrairdrop/.AirDropBroadcastReceiver -f 0x01000020 \
+    --es state "$_st" </dev/null >/dev/null 2>&1 || true
+}
+
+log_load() {
+  echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOAD_LOG"
+}
+
+sha256_of() {
+  sha256sum "$1" 2>/dev/null | cut -d' ' -f1
+}
+
+expected_ko_sha() {
+  grep ' qca_cld3_kiwi_v2-awdl.ko$' "$MODDIR/SHA256SUMS.txt" 2>/dev/null | cut -d' ' -f1
+}
+
+# All checks run BEFORE the stock driver is touched. Any failure = nothing changes.
+preflight() {
+  dev="$(getprop ro.product.device 2>/dev/null)"
+  if [ "$dev" != "annibale" ]; then
+    set_error "Wrong device '$dev' (this build is only for POCO F8 Pro / annibale)"; return 1
+  fi
+  if ! grep -q '^Linux version 6\.6\.118' /proc/version 2>/dev/null; then
+    set_error "Kernel is not 6.6.118 ($(cut -d' ' -f3 /proc/version 2>/dev/null))"; return 1
+  fi
+  if [ ! -f "$KO_PATH" ]; then
+    set_error "Missing $KO_PATH"; return 1
+  fi
+  exp="$(expected_ko_sha)"
+  got="$(sha256_of "$KO_PATH")"
+  if [ -z "$exp" ] || [ "$exp" != "$got" ]; then
+    set_error "Patched driver checksum mismatch (corrupt module?)"; return 1
+  fi
+  if [ ! -f "$STOCK_KO" ]; then
+    set_error "Stock driver $STOCK_KO not found"; return 1
+  fi
+  if [ "$(sha256_of "$STOCK_KO")" != "$STOCK_KO_SHA256" ]; then
+    set_error "Stock Wi-Fi driver differs from OS4.0.6.0 (ROM updated?). Refusing to swap drivers."; return 1
+  fi
+  for m in $REQUIRED_MODS; do
+    if [ ! -d "/sys/module/$m" ]; then
+      set_error "Required kernel module '$m' is not loaded"; return 1
+    fi
+  done
+  if is_softap_active; then
+    set_error "Wi-Fi Hotspot is active - turn off Hotspot first"; return 1
+  fi
+  return 0
+}
+
+wifi_off() {
+  svc wifi disable >/dev/null 2>&1 || true
+  sleep 2
+  for iface in wlan0 wlan1 wlan2 p2p0; do
+    ip link set "$iface" down >/dev/null 2>&1 || true
+  done
+  sleep 1
+}
+
+wifi_on() {
+  svc wifi enable >/dev/null 2>&1 || true
+}
+
+wait_wlan0() {
+  limit="${1:-40}"
+  i=0
+  while [ ! -d /sys/class/net/wlan0 ] && [ "$i" -lt "$limit" ]; do
+    sleep 1
+    i=$((i + 1))
+  done
+  [ -d /sys/class/net/wlan0 ]
+}
+
+rmmod_wlan() {
+  i=0
+  while [ -d /sys/module/qca_cld3_kiwi_v2 ] && [ "$i" -lt 20 ]; do
+    rmmod qca_cld3_kiwi_v2 >> "$LOAD_LOG" 2>&1 || true
+    [ -d /sys/module/qca_cld3_kiwi_v2 ] || break
+    sleep 0.5 2>/dev/null || sleep 1
+    i=$((i + 1))
+  done
+  [ ! -d /sys/module/qca_cld3_kiwi_v2 ]
+}
+
+# Put the stock Xiaomi driver back (unloading the patched one first if needed).
+restore_stock() {
+  if [ -d /sys/module/qca_cld3_kiwi_v2 ]; then
+    if is_driver_loaded; then
+      rmmod_wlan || return 1
+    else
+      return 0
+    fi
+  fi
+  insmod "$STOCK_KO" >> "$LOAD_LOG" 2>&1
+}
+
+capture_kernel_log() {
+  dmesg 2>/dev/null | grep -iE 'qca_cld3|disagrees|Unknown symbol|module verification|cfi|cnss' | tail -n 40 >> "$LOAD_LOG"
+}
+
+cmd_load() {
+  force="${1:-}"
+  if is_driver_loaded && [ "$force" != "--force" ]; then
+    echo "Patched AWDL driver already loaded"
+    return 0
+  fi
+  if ! preflight; then
+    echo "ERROR: $(cat "$LAST_ERR_FILE" 2>/dev/null)" >&2
+    return 1
+  fi
+  log_load "=== driver swap: stock -> patched ==="
+  wifi_off
+  if [ -d /sys/module/qca_cld3_kiwi_v2 ] && ! rmmod_wlan; then
+    wifi_on
+    set_error "Stock Wi-Fi driver is busy (rmmod failed); stock driver left in place"
+    echo "ERROR: $(cat "$LAST_ERR_FILE")" >&2
+    return 1
+  fi
+  if ! insmod "$KO_PATH" >> "$LOAD_LOG" 2>&1; then
+    capture_kernel_log
+    log_load "patched insmod failed -> restoring stock"
+    if restore_stock; then
+      sleep 2
+      wifi_on
+      set_error "Kernel rejected the patched driver; stock Wi-Fi restored (see $LOAD_LOG)"
+    else
+      wifi_on
+      set_error "Kernel rejected the patched driver AND stock reload failed - reboot to restore Wi-Fi"
+    fi
+    echo "ERROR: $(cat "$LAST_ERR_FILE")" >&2
+    return 1
+  fi
+  sleep 2
+  wifi_on
+  if ! wait_wlan0 40; then
+    capture_kernel_log
+    log_load "wlan0 did not appear with patched driver -> rolling back"
+    wifi_off
+    if restore_stock; then
+      sleep 2
+      wifi_on
+      set_error "Patched driver loaded but Wi-Fi did not come up; rolled back to stock"
+    else
+      wifi_on
+      set_error "Patched driver failed and stock reload failed - reboot to restore Wi-Fi"
+    fi
+    echo "ERROR: $(cat "$LAST_ERR_FILE")" >&2
+    return 1
+  fi
+  clear_error
+  log_load "patched driver active"
+  echo "Loaded $KO_PATH in RAM (stock /vendor untouched)"
+}
+
+cmd_unload() {
+  if ! is_driver_loaded; then
+    echo "Stock Wi-Fi driver already active"
+    return 0
+  fi
+  _had_wifi=0
+  if [ "$(settings get global wifi_on 2>/dev/null || echo 1)" != "0" ] || [ -d /sys/class/net/wlan0 ]; then
+    _had_wifi=1
+  fi
+  if [ "${SKIP_STOP_BEFORE_UNLOAD:-0}" != "1" ]; then
+    SKIP_AUTO_RESTORE=1 cmd_stop >/dev/null 2>&1 || true
+  fi
+  log_load "=== driver swap: patched -> stock ==="
+  wifi_off
+  if restore_stock; then
+    sleep 2
+    if [ "$_had_wifi" = "1" ]; then
+      wifi_on
+      if ! wait_wlan0 15; then
+        wifi_on
+        wait_wlan0 25 >/dev/null 2>&1 || true
+      fi
+    fi
+    clear_error
+    log_load "stock driver active"
+    echo "Stock Wi-Fi driver restored"
+  else
+    sleep 2
+    [ "$_had_wifi" = "1" ] && wifi_on
+    set_error "Could not restore stock driver - reboot to restore Wi-Fi"
+    echo "ERROR: $(cat "$LAST_ERR_FILE")" >&2
+    return 1
+  fi
+}
+
+# Safe first test: unload and reload ONLY the stock Xiaomi driver.
+cmd_test_stock_cycle() {
+  if is_driver_loaded; then
+    echo "Patched driver is loaded; run 'unload' first" >&2
+    return 1
+  fi
+  if ! preflight; then
+    echo "ERROR: $(cat "$LAST_ERR_FILE" 2>/dev/null)" >&2
+    return 1
+  fi
+  log_load "=== test: stock driver unload/reload cycle ==="
+  wifi_off
+  if ! rmmod_wlan; then
+    wifi_on
+    echo "RESULT: stock driver could not be unloaded (busy). Nothing changed." >&2
+    return 1
+  fi
+  if ! insmod "$STOCK_KO" >> "$LOAD_LOG" 2>&1; then
+    capture_kernel_log
+    echo "RESULT: stock driver did NOT reload - reboot to restore Wi-Fi, and do not use the patched driver." >&2
+    return 1
+  fi
+  sleep 2
+  wifi_on
+  if wait_wlan0 40; then
+    echo "RESULT: OK - stock driver unload/reload works on this phone."
+  else
+    echo "RESULT: stock driver reloaded but wlan0 did not appear - reboot, and do not use the patched driver." >&2
+    return 1
+  fi
+}
+
+cmd_preflight() {
+  if preflight; then
+    echo "Preflight OK: device, kernel, stock driver checksum and dependencies all match."
+  else
+    echo "Preflight FAILED: $(cat "$LAST_ERR_FILE" 2>/dev/null)" >&2
+    return 1
+  fi
+}
+
+setup_port8770_redirect() {
+  # Remove any stale 8770->8771 REDIRECT rule (IPv6 REDIRECT rewrites dst to ::1,
+  # blackholing link-local :8770 instead of returning ECONNREFUSED for :8771 fallback;
+  # both iOS and omdrop dial the mDNS-advertised port 8771 directly).
+  ip6tables -t nat -D PREROUTING -i awdl0 -p tcp --dport 8770 -j REDIRECT --to-ports 8771 2>/dev/null || true
+}
+
+cleanup_port8770_redirect() {
+  ip6tables -t nat -D PREROUTING -i awdl0 -p tcp --dport 8770 -j REDIRECT --to-ports 8771 2>/dev/null || true
+}
+
+set_param() {
+  [ -w "$PARAMS/$1" ] && echo "$2" > "$PARAMS/$1" 2>/dev/null || true
+}
+
+# Driver reads these per frame, so they can be changed while AirDrop is running.
+apply_speed_profile() {
+  is_driver_loaded || return 0
+  set_param awdl_tx_capacity 256
+  case "$SPEED_PROFILE" in
+    compatible)
+      set_param awdl_phy 0
+      set_param awdl_rate_mbps 6
+      set_param awdl_amsdu 1
+      ;;
+    max)
+      set_param awdl_phy 2
+      set_param awdl_mcs 7
+      set_param awdl_nss 1
+      set_param awdl_rate_mbps 24
+      set_param awdl_amsdu 2
+      set_param awdl_amsdu_max 5
+      set_param awdl_collect_us 1500
+      ;;
+    fast)
+      set_param awdl_phy 2
+      set_param awdl_mcs 4
+      set_param awdl_nss 1
+      set_param awdl_rate_mbps 24
+      set_param awdl_amsdu 2
+      set_param awdl_amsdu_max 5
+      set_param awdl_collect_us 1500
+      ;;
+    *)
+      set_param awdl_phy 2
+      set_param awdl_mcs 7
+      set_param awdl_nss 1
+      set_param awdl_rate_mbps 24
+      set_param awdl_amsdu 2
+      set_param awdl_amsdu_max 5
+      set_param awdl_collect_us 1500
+      ;;
+  esac
+}
+
+normalize_speed() {
+  case "$SPEED_PROFILE" in compatible|fast|max) ;; *) SPEED_PROFILE="max" ;; esac
+}
+
+radio_up() {
+  normalize_channel
+  normalize_speed
+
+  if ! is_awdl_enabled && is_softap_active; then
+    set_error "Wi-Fi Hotspot is active — turn off Hotspot to use AirDrop"
+    return 1
+  fi
+
+  if ! is_driver_loaded; then
+    cmd_load || return 1
+  fi
+
+  if ! is_awdl_enabled; then
+    echo "$AWDL_FREQ" > "$PARAMS/awdl_freq" || { set_error "Failed writing awdl_freq"; return 1; }
+    echo "$AWDL_MAC" > "$PARAMS/awdl_mac" || { set_error "Failed writing awdl_mac"; return 1; }
+    # PHY / A-MSDU / queue tuning before awdl_enable=1.
+    #
+    # awdl_phy=3 (VHT) + awdl_mcs=7 + awdl_nss=1:
+    #   Forces WCN7851 to use 20 MHz VHT MCS-7 (65 Mbps) instead of the
+    #   default OFDM 6 Mbps legacy rate.  MCS-9 (87.8 Mbps) requires a clean
+    #   RF path; MCS-7 (65 Mbps) is the highest MCS that remains reliable at
+    #   the typically short AirDrop range.  awdl_nss=2 would require both the
+    #   WCN7851 AND the m2air Broadcom chip to both ack MIMO — unsafe to force
+    #   unilaterally; keep nss=1.  Parameter is best-effort (ignored if the
+    #   driver build did not expose it).
+    #
+    # awdl_amsdu=1 (single-subframe A-MSDU wrap):
+    #   Wraps each QoS-Data MSDU with an A-MSDU sub-header so the peer's
+    #   MPDU parser can reassemble without dropping.  NOTE: the kernel
+    #   tx_amsdu counter stays 0 with amsdu=1 by design — the counter only
+    #   increments for amsdu=2 (multi-MSDU gather).  amsdu=1 is the safe
+    #   production setting; amsdu=2 requires awdl_collect_us tuning.
+    #
+    # awdl_tx_capacity=256:
+    #   Increases the bridge TX queue depth from the default 64 to 256 so
+    #   bursts during the AirDrop Upload phase are not back-pressured by
+    #   NETDEV_TX_BUSY too early.
+    # Safe production tuning before awdl_enable=1 (keep default PHY/MTU=1450 for Apple/Broadcom interop).
+    apply_speed_profile
+    echo 1 > "$PARAMS/awdl_enable" || { set_error "Failed writing awdl_enable=1 (check SELinux)"; return 1; }
+  fi
+
+  apply_speed_profile
+  ip link set awdlmon0 mtu 8192 2>/dev/null || true
+  ip link set awdlmon0 up || { set_error "Failed bringing awdlmon0 up"; return 1; }
+
+  for q in /sys/class/net/awdlmon0/queues/tx-*/xps_cpus; do
+    [ -w "$q" ] && echo 0 > "$q" 2>/dev/null || true
+  done
+  [ -w /sys/class/net/awdlmon0/queues/tx-0/xps_cpus ] && echo ff > /sys/class/net/awdlmon0/queues/tx-0/xps_cpus 2>/dev/null || true
+
+  setup_port8770_redirect
+
+  if ! read_pid "$RUN_DIR/standalone.pid" >/dev/null; then
+    if [ ! -x "$OWLY_BIN" ]; then
+      set_error "Missing executable owly binary: $OWLY_BIN"
+      return 1
+    fi
+    : > "$RUN_DIR/standalone.log"
+    chmod 0644 "$RUN_DIR/standalone.log" 2>/dev/null || true
+    HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" \
+      nohup "$OWLY_BIN" standalone \
+        --monitor awdlmon0 \
+        --tap awdl0 \
+        --channel "$AWDL_CHANNEL" \
+        --mac "$AWDL_MAC" \
+        --name "$DEVICE_NAME" \
+        --peers-file "$PEERS_FILE" \
+        </dev/null >> "$RUN_DIR/standalone.log" 2>&1 &
+    echo $! > "$RUN_DIR/standalone.pid"
+
+    # Wait up to 5s for awdl0 TAP interface
+    i=0
+    while [ ! -d /sys/class/net/awdl0 ] && [ "$i" -lt 25 ]; do
+      sleep 0.2 2>/dev/null || sleep 1
+      i=$((i + 1))
+    done
+    if [ ! -d /sys/class/net/awdl0 ]; then
+      set_error "owly standalone failed to bring up awdl0"
+      return 1
+    fi
+
+    # awdl0 TAP interface tuning (best-effort — not fatal if unsupported).
+    #
+    # MTU 7935: largest A-MSDU payload (awdl_amsdu_bytes default) so owly
+    #           does not fragment before the bridge layer does.
+    # TCP wmem/rmem: larger send/receive buffers reduce round-trips over the
+    #           ~65 ms AWDL slot cycle.  Values are per-socket maximums; the
+    #           OS will not allocate all of them unless the socket actually
+    #           needs it.  Set conservatively to 4 MB (4194304 bytes) which
+    #           is 2× the typical AirDrop Upload payload (1-2 MB) so the
+    #           kernel can pipeline the entire transfer without stalling.
+    # Keep awdl0 MTU at 1450 (Apple/Broadcom AWDL standard); tune 4 MB TCP buffers.
+    ip link set awdl0 mtu 1450 2>/dev/null || true
+    sysctl -w net.core.wmem_max=4194304     2>/dev/null || true
+    sysctl -w net.core.rmem_max=4194304     2>/dev/null || true
+    sysctl -w net.ipv4.tcp_wmem="4096 87380 4194304"  2>/dev/null || true
+    sysctl -w net.ipv4.tcp_rmem="4096 87380 4194304"  2>/dev/null || true
+    # Disable Nagle on the loopback path owly uses for HTTPS; not harmful.
+    sysctl -w net.ipv4.tcp_low_latency=1    2>/dev/null || true
+  fi
+  start_daemon
+  clear_error
+  return 0
+}
+
+stop_receiver() {
+  stop_pidfile "$RUN_DIR/receive.pid"
+  stop_pidfile "$RUN_DIR/receive.hold.pid"
+  rm -f "$RUN_DIR/receive.in" "$PENDING_FILE"
+}
+
+start_receiver() {
+  mode="$1"
+  stop_receiver
+  mkdir -p "$DOWNLOAD_DIR" 2>/dev/null || true
+  : > "$RUN_DIR/receive.log"
+  chmod 0644 "$RUN_DIR/receive.log" 2>/dev/null || true
+
+  if [ "$mode" = "auto" ]; then
+    HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" \
+      nohup "$OWLY_BIN" receive \
+        --iface awdl0 \
+        --name "$DEVICE_NAME" \
+        --dir "$DOWNLOAD_DIR" \
+        --accept \
+        </dev/null >> "$RUN_DIR/receive.log" 2>&1 &
+    echo $! > "$RUN_DIR/receive.pid"
+  elif [ "$mode" = "ask" ]; then
+    rm -f "$RUN_DIR/receive.in"
+    mkfifo "$RUN_DIR/receive.in"
+    chmod 0600 "$RUN_DIR/receive.in" 2>/dev/null || true
+    # Keep write-end open so owly receive blocks cleanly waiting for y/n answers
+    # Hold the FIFO open read-write (non-blocking open) so the receiver never sees EOF
+    # and no background process keeps the caller's stdout/stderr pipes open.
+    ( exec 3<>"$RUN_DIR/receive.in"; while true; do sleep 3600; done ) </dev/null >/dev/null 2>&1 &
+    echo $! > "$RUN_DIR/receive.hold.pid"
+
+    HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" \
+      nohup "$OWLY_BIN" receive \
+        --iface awdl0 \
+        --name "$DEVICE_NAME" \
+        --dir "$DOWNLOAD_DIR" \
+        < "$RUN_DIR/receive.in" \
+        >> "$RUN_DIR/receive.log" 2>&1 &
+    echo $! > "$RUN_DIR/receive.pid"
+  fi
+}
+
+cmd_start() {
+  target_mode="${1:-$PREFERRED_MODE}"
+  [ "$target_mode" = "off" ] && target_mode="ask"
+  case "$target_mode" in
+    ask|auto)
+      rm -f "$EPHEMERAL_FLAG"
+      RECEIVE_MODE="$target_mode"
+      PREFERRED_MODE="$target_mode"
+      save_config
+      radio_up || { write_state; return 1; }
+      start_receiver "$target_mode"
+      ;;
+    send-only)
+      radio_up || { write_state; return 1; }
+      ;;
+    *)
+      echo "ERROR: Invalid mode '$target_mode' (expected ask|auto|send-only)" >&2
+      return 1
+      ;;
+  esac
+  write_state
+  notify_app_state
+}
+
+cmd_stop() {
+  rm -f "$EPHEMERAL_FLAG"
+  cleanup_port8770_redirect
+  stop_receiver
+  stop_pidfile "$RUN_DIR/standalone.pid"
+  if is_driver_loaded && is_awdl_enabled; then
+    echo 0 > "$PARAMS/awdl_enable" 2>/dev/null || true
+  fi
+  rm -f "$PEERS_FILE"
+  RECEIVE_MODE="off"
+  save_config
+  if [ "${RESTORE_ON_OFF:-0}" = "1" ] && [ "${SKIP_AUTO_RESTORE:-0}" != "1" ] && is_driver_loaded; then
+    SKIP_STOP_BEFORE_UNLOAD=1 cmd_unload >/dev/null 2>&1 || true
+  fi
+  write_state
+  notify_app_state
+}
+
+cmd_toggle() {
+  if read_pid "$RUN_DIR/receive.pid" >/dev/null || [ "$RECEIVE_MODE" != "off" ]; then
+    cmd_stop
+  else
+    cmd_start "${PREFERRED_MODE:-ask}"
+  fi
+}
+
+cmd_set_mode() {
+  new_mode="${1:-off}"
+  case "$new_mode" in
+    off)
+      cmd_stop
+      ;;
+    ask|auto|send-only)
+      cmd_start "$new_mode"
+      ;;
+    *)
+      echo "ERROR: Unknown mode '$new_mode' (expected off|ask|auto|send-only)" >&2
+      return 1
+      ;;
+  esac
+}
+
+cmd_set_config() {
+  was_active=0
+  active_mode="$RECEIVE_MODE"
+  if read_pid "$RUN_DIR/standalone.pid" >/dev/null; then
+    was_active=1
+  fi
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --name)
+        DEVICE_NAME="${2:-$DEVICE_NAME}"
+        shift 2
+        ;;
+      --dir)
+        DOWNLOAD_DIR="${2:-$DOWNLOAD_DIR}"
+        shift 2
+        ;;
+      --channel)
+        AWDL_CHANNEL="${2:-6}"
+        shift 2
+        ;;
+      --mac)
+        AWDL_MAC="${2:-$AWDL_MAC}"
+        shift 2
+        ;;
+      --auto-start)
+        case "${2:-0}" in 1) AUTO_START=1 ;; *) AUTO_START=0 ;; esac
+        shift 2
+        ;;
+      --load-at-boot)
+        echo "NOTE: --load-at-boot ignored: annibale boots with a locked bootloader, so no root (and no driver swap) exists at boot" >&2
+        shift 2
+        ;;
+      --restore-on-off)
+        case "${2:-0}" in 1) RESTORE_ON_OFF=1 ;; *) RESTORE_ON_OFF=0 ;; esac
+        shift 2
+        ;;
+      --speed)
+        SPEED_PROFILE="${2:-max}"
+        normalize_speed
+        apply_speed_profile
+        shift 2
+        ;;
+      *)
+        shift
+        ;;
+    esac
+  done
+
+  normalize_channel
+  save_config
+
+  if [ "$was_active" = "1" ] && [ "$active_mode" != "off" ]; then
+    SKIP_AUTO_RESTORE=1 cmd_stop >/dev/null
+    cmd_start "$active_mode" >/dev/null
+  else
+    write_state
+    notify_app_state
+  fi
+}
+
+cmd_ensure_radio() {
+  if ! read_pid "$RUN_DIR/standalone.pid" >/dev/null; then
+    touch "$EPHEMERAL_FLAG"
+    radio_up || { write_state; return 1; }
+    write_state
+  fi
+}
+
+cmd_release_radio() {
+  if [ -f "$EPHEMERAL_FLAG" ] && [ "$RECEIVE_MODE" = "off" ]; then
+    rm -f "$EPHEMERAL_FLAG"
+    stop_pidfile "$RUN_DIR/standalone.pid"
+    if is_driver_loaded && is_awdl_enabled; then
+      echo 0 > "$PARAMS/awdl_enable" 2>/dev/null || true
+    fi
+    rm -f "$PEERS_FILE"
+    write_state
+  fi
+}
+
+cmd_browse() {
+  secs="${1:-5}"
+  ephemeral=0
+  if ! read_pid "$RUN_DIR/standalone.pid" >/dev/null; then
+    ephemeral=1
+    radio_up || {
+      err_msg="$(cat "$LAST_ERR_FILE" 2>/dev/null)"
+      [ -z "$err_msg" ] && err_msg="Failed to bring up AWDL radio"
+      echo "$err_msg" >&2
+      return 1
+    }
+    sleep 1
+  fi
+
+  out_file="$RUN_DIR/browse.out.$$"
+  HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" \
+    "$OWLY_BIN" browse --iface awdl0 --name "$DEVICE_NAME" --no-ble --seconds "$secs" \
+    > "$out_file" 2>&1 || true
+
+  # Fix #5: scan browse output for "name=Some("<Name>")" + "mac=<MAC>" entries
+  # and record them into peer_names.tsv so emit_peers_json can show human names.
+  if [ -f "$out_file" ]; then
+    while IFS= read -r bline; do
+      b_name="$(printf '%s' "$bline" | sed -n 's/.*name=Some("\([^"]*\)").*/\1/p')"
+      b_mac="$(printf '%s' "$bline" | sed -n 's/.*mac=\([0-9a-fA-F:]\{17\}\).*/\1/p')"
+      if [ -n "$b_name" ] && [ -n "$b_mac" ]; then
+        touch "$PEER_NAMES_FILE" 2>/dev/null || true
+        existing="$(grep -m1 "^${b_mac}	" "$PEER_NAMES_FILE" 2>/dev/null || true)"
+        if [ -z "$existing" ]; then
+          printf '%s\t%s\n' "$b_mac" "$b_name" >> "$PEER_NAMES_FILE"
+        else
+          tmp_pn="$PEER_NAMES_FILE.tmp.$$"
+          grep -v "^${b_mac}	" "$PEER_NAMES_FILE" > "$tmp_pn" 2>/dev/null || true
+          printf '%s\t%s\n' "$b_mac" "$b_name" >> "$tmp_pn"
+          mv -f "$tmp_pn" "$PEER_NAMES_FILE"
+        fi
+        chmod 0644 "$PEER_NAMES_FILE" 2>/dev/null || true
+      fi
+    done < "$out_file"
+  fi
+
+  # Build JSON with both raw browse lines and current AWDL peers
+  printf '{"ok":true,"raw_lines":['
+  first=1
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    [ "$first" = "0" ] && printf ','
+    first=0
+    printf '"%s"' "$(json_escape "$line")"
+  done < "$out_file"
+  printf '],"peers":'
+  emit_peers_json
+  printf '}\n'
+
+  rm -f "$out_file"
+  if [ "$ephemeral" = "1" ] && [ ! -f "$EPHEMERAL_FLAG" ] && [ "$RECEIVE_MODE" = "off" ]; then
+    stop_pidfile "$RUN_DIR/standalone.pid"
+    echo 0 > "$PARAMS/awdl_enable" 2>/dev/null || true
+    rm -f "$PEERS_FILE"
+    write_state
+  fi
+}
+
+cmd_send() {
+  target_name=""
+  target_mac=""
+  target_url=""
+  secs="30"
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -h|--help)
+        echo "Usage: airdropctl send [--to <name> | --mac <mac>] [--seconds <N>] [--url <url> | <files...>]"
+        return 0
+        ;;
+      --to) target_name="${2:-}"; shift 2 ;;
+      --to=*) target_name="${1#--to=}"; shift ;;
+      --mac) target_mac="${2:-}"; shift 2 ;;
+      --mac=*) target_mac="${1#--mac=}"; shift ;;
+      --url) target_url="${2:-}"; shift 2 ;;
+      --url=*) target_url="${1#--url=}"; shift ;;
+      --seconds) secs="${2:-30}"; shift 2 ;;
+      --seconds=*) secs="${1#--seconds=}"; shift ;;
+      --) shift; break ;;
+      -*)
+        printf '{"ok":false,"error":"Unknown send option: %s"}\n' "$(json_escape "$1")"
+        return 1
+        ;;
+      *) break ;;
+    esac
+  done
+
+  if [ -z "$target_url" ]; then
+    if [ "$#" -eq 0 ]; then
+      printf '{"ok":false,"error":"No files or --url specified"}\n'
+      return 1
+    fi
+    for _f in "$@"; do
+      if [ ! -e "$_f" ]; then
+        printf '{"ok":false,"error":"File not found: %s"}\n' "$(json_escape "$_f")"
+        return 1
+      fi
+    done
+  fi
+
+  ephemeral=0
+  if ! read_pid "$RUN_DIR/standalone.pid" >/dev/null; then
+    ephemeral=1
+    radio_up || {
+      err_msg="$(cat "$LAST_ERR_FILE" 2>/dev/null)"
+      [ -z "$err_msg" ] && err_msg="Failed to bring up AWDL radio"
+      printf '{"ok":false,"error":"%s"}\n' "$(json_escape "$err_msg")"
+      return 1
+    }
+    sleep 1
+  fi
+
+  rm -f "$RUN_DIR/send.cancelled"
+  out_file="$RUN_DIR/send.out.$$"
+  rc=0
+  if [ -n "$target_url" ]; then
+    if [ -n "$target_mac" ]; then
+      HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" \
+        "$OWLY_BIN" send --iface awdl0 --name "$DEVICE_NAME" --no-ble --seconds "$secs" --mac "$target_mac" --url "$target_url" > "$out_file" 2>&1 &
+    elif [ -n "$target_name" ]; then
+      HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" \
+        "$OWLY_BIN" send --iface awdl0 --name "$DEVICE_NAME" --no-ble --seconds "$secs" --to "$target_name" --url "$target_url" > "$out_file" 2>&1 &
+    else
+      HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" \
+        "$OWLY_BIN" send --iface awdl0 --name "$DEVICE_NAME" --no-ble --seconds "$secs" --url "$target_url" > "$out_file" 2>&1 &
+    fi
+  else
+    if [ -n "$target_mac" ]; then
+      HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" \
+        "$OWLY_BIN" send --iface awdl0 --name "$DEVICE_NAME" --no-ble --seconds "$secs" --mac "$target_mac" "$@" > "$out_file" 2>&1 &
+    elif [ -n "$target_name" ]; then
+      HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" \
+        "$OWLY_BIN" send --iface awdl0 --name "$DEVICE_NAME" --no-ble --seconds "$secs" --to "$target_name" "$@" > "$out_file" 2>&1 &
+    else
+      HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" \
+        "$OWLY_BIN" send --iface awdl0 --name "$DEVICE_NAME" --no-ble --seconds "$secs" "$@" > "$out_file" 2>&1 &
+    fi
+  fi
+  spid=$!
+  echo "$spid" > "$RUN_DIR/send.pid"
+  wait "$spid" || rc=$?
+  rm -f "$RUN_DIR/send.pid"
+
+  output="$(cat "$out_file" 2>/dev/null)"
+  rm -f "$out_file"
+
+  was_cancelled=0
+  if [ -f "$RUN_DIR/send.cancelled" ]; then
+    was_cancelled=1
+    rm -f "$RUN_DIR/send.cancelled"
+  fi
+
+  if [ "$ephemeral" = "1" ] && [ ! -f "$EPHEMERAL_FLAG" ] && [ "$RECEIVE_MODE" = "off" ]; then
+    stop_pidfile "$RUN_DIR/standalone.pid"
+    echo 0 > "$PARAMS/awdl_enable" 2>/dev/null || true
+    rm -f "$PEERS_FILE"
+    write_state
+  fi
+
+  if [ "$was_cancelled" = "1" ]; then
+    printf '{"ok":false,"cancelled":true,"exit_code":130,"output":"Cancelled"}\n'
+    return 130
+  elif [ "$rc" -eq 0 ]; then
+    printf '{"ok":true,"exit_code":0,"output":"%s"}\n' "$(json_escape "$output")"
+  else
+    printf '{"ok":false,"exit_code":%d,"output":"%s"}\n' "$rc" "$(json_escape "$output")"
+  fi
+  return "$rc"
+}
+
+cmd_cancel_send() {
+  touch "$RUN_DIR/send.cancelled"
+  killed=0
+  if read_pid "$RUN_DIR/send.pid" >/dev/null; then
+    stop_pidfile "$RUN_DIR/send.pid"
+    killed=1
+  fi
+  if command -v pkill >/dev/null 2>&1; then
+    if pkill -f "$OWLY_BIN send" 2>/dev/null; then
+      killed=1
+    fi
+  fi
+  rm -f "$RUN_DIR/send.pid"
+  printf 'cancel-%s\tcancelled\t0\t0\t\t\tCancelled by user\n' "$(date +%s)" > "$RUN_DIR/tx_status.tsv"
+  printf '{"ok":true,"cancelled":true,"killed":%d}\n' "$killed"
+}
+
+cmd_cancel_receive() {
+  # If still at the Ask prompt, answer 'n' cleanly without restarting the receiver.
+  if [ -f "$PENDING_FILE" ] && [ -p "$RUN_DIR/receive.in" ] && read_pid "$RUN_DIR/receive.pid" >/dev/null; then
+    cmd_answer "n"
+    return $?
+  fi
+
+  cur_mode="$RECEIVE_MODE"
+  was_running=0
+  if read_pid "$RUN_DIR/receive.pid" >/dev/null; then
+    was_running=1
+  fi
+
+  prev_tok=""
+  prev_peer=""
+  prev_file=""
+  if [ -f "$RUN_DIR/rx_status.tsv" ]; then
+    IFS= read -r _rline < "$RUN_DIR/rx_status.tsv" 2>/dev/null || true
+    prev_tok="$(printf '%s' "$_rline" | cut -f1)"
+    prev_peer="$(printf '%s' "$_rline" | cut -f5)"
+    prev_file="$(printf '%s' "$_rline" | cut -f6)"
+  fi
+  [ -n "$prev_tok" ] || prev_tok="cancel-$(date +%s)"
+
+  stop_receiver
+  rm -rf "$DOWNLOAD_DIR"/.owly-staging-* 2>/dev/null || true
+  printf '%s\tcancelled\t0\t0\t%s\t%s\tCancelled by user\n' "$prev_tok" "$prev_peer" "$prev_file" > "$RUN_DIR/rx_status.tsv"
+
+  # Keep discoverable: restart owly receive in the same ask/auto mode after airdropd observes cancellation.
+  if [ "$was_running" = "1" ] && { [ "$cur_mode" = "ask" ] || [ "$cur_mode" = "auto" ]; } && read_pid "$RUN_DIR/standalone.pid" >/dev/null; then
+    sleep 0.4 2>/dev/null || sleep 1
+    start_receiver "$cur_mode"
+  fi
+  write_state
+  notify_app_state
+  printf '{"ok":true,"cancelled":true,"restarted":%s}\n' "$([ "$was_running" = "1" ] && echo true || echo false)"
+}
+
+cmd_answer() {
+  ans="$1"
+  if [ -p "$RUN_DIR/receive.in" ] && read_pid "$RUN_DIR/receive.pid" >/dev/null; then
+    printf '%s\n' "$ans" > "$RUN_DIR/receive.in"
+    printf '%s\n' "$ans" > "$RUN_DIR/last_answer"
+    rm -f "$PENDING_FILE"
+    write_state
+    notify_app_state
+    printf '{"ok":true,"answer":"%s"}\n' "$ans"
+  else
+    printf '{"ok":false,"error":"Receiver not waiting for input"}\n'
+    return 1
+  fi
+}
+
+emit_peers_json() {
+  printf '['
+  first=1
+  if [ -f "$PEERS_FILE" ]; then
+    while IFS= read -r mac; do
+      mac="$(printf '%s' "$mac" | tr -d ' \r\t')"
+      [ -z "$mac" ] && continue
+      [ "$first" = "0" ] && printf ','
+      first=0
+      # Fix #5: look up human name from persistent peer_names.tsv cache first
+      pname=""
+      if [ -f "$PEER_NAMES_FILE" ]; then
+        pname="$(grep -m1 "^${mac}	" "$PEER_NAMES_FILE" 2>/dev/null | cut -f2)"
+      fi
+      # Fall back to last seen name from standalone.log
+      rssi=""
+      if [ -z "$pname" ] && [ -f "$RUN_DIR/standalone.log" ]; then
+        info="$(grep "$mac" "$RUN_DIR/standalone.log" 2>/dev/null | tail -n 1)"
+        if [ -n "$info" ]; then
+          pname="$(printf '%s' "$info" | sed -n 's/.*name=Some("\([^"]*\)").*/\1/p')"
+          rssi="$(printf '%s' "$info" | sed -n 's/.*rssi=Some(\(-\?[0-9]*\)).*/\1/p')"
+        fi
+      elif [ -f "$RUN_DIR/standalone.log" ]; then
+        info="$(grep "$mac" "$RUN_DIR/standalone.log" 2>/dev/null | tail -n 1)"
+        rssi="$(printf '%s' "$info" | sed -n 's/.*rssi=Some(\(-\?[0-9]*\)).*/\1/p')"
+      fi
+      printf '{"mac":"%s","name":"%s","rssi":%s}' \
+        "$(json_escape "$mac")" \
+        "$(json_escape "$pname")" \
+        "${rssi:-null}"
+    done < "$PEERS_FILE"
+  fi
+  printf ']'
+}
+
+emit_state_json() {
+  drv=false
+  is_driver_loaded && drv=true
+
+  awdl_en=false
+  awdl_stat=""
+  if [ -r "$PARAMS/awdl_status" ]; then
+    awdl_stat="$(cat "$PARAMS/awdl_status" 2>/dev/null)"
+    case "$awdl_stat" in
+      *enabled=1*) awdl_en=true ;;
+    esac
+  fi
+
+  st_pid="$(read_pid "$RUN_DIR/standalone.pid" 2>/dev/null || true)"
+  st_run=false
+  [ -n "$st_pid" ] && st_run=true
+
+  rx_pid="$(read_pid "$RUN_DIR/receive.pid" 2>/dev/null || true)"
+  rx_run=false
+  [ -n "$rx_pid" ] && rx_run=true
+
+  dm_pid="$(read_pid "$RUN_DIR/airdropd.pid" 2>/dev/null || true)"
+  dm_run=false
+  [ -n "$dm_pid" ] && dm_run=true
+
+  disc=false
+  if [ "$awdl_en" = "true" ] && [ "$st_run" = "true" ] && [ "$rx_run" = "true" ]; then
+    disc=true
+  fi
+
+  pending=""
+  [ -f "$PENDING_FILE" ] && pending="$(cat "$PENDING_FILE" 2>/dev/null)"
+
+  last_err=""
+  [ -f "$LAST_ERR_FILE" ] && last_err="$(cat "$LAST_ERR_FILE" 2>/dev/null)"
+
+  printf '{'
+  printf '"driver_loaded":%s,' "$drv"
+  printf '"awdl_enabled":%s,' "$awdl_en"
+  printf '"awdl_status":"%s",' "$(json_escape "$awdl_stat")"
+  printf '"standalone_running":%s,' "$st_run"
+  printf '"standalone_pid":%s,' "${st_pid:-0}"
+  printf '"receive_running":%s,' "$rx_run"
+  printf '"receive_pid":%s,' "${rx_pid:-0}"
+  printf '"daemon_running":%s,' "$dm_run"
+  printf '"discoverable":%s,' "$disc"
+  printf '"mode":"%s",' "$(json_escape "$RECEIVE_MODE")"
+  printf '"preferred_mode":"%s",' "$(json_escape "$PREFERRED_MODE")"
+  printf '"device_name":"%s",' "$(json_escape "$DEVICE_NAME")"
+  printf '"download_dir":"%s",' "$(json_escape "$DOWNLOAD_DIR")"
+  printf '"channel":%s,' "$AWDL_CHANNEL"
+  printf '"freq":%s,' "$AWDL_FREQ"
+  printf '"mac":"%s",' "$(json_escape "$AWDL_MAC")"
+  printf '"auto_start":%s,' "$([ "$AUTO_START" = "1" ] && echo true || echo false)"
+  printf '"load_at_boot":false,'
+  printf '"restore_on_off":%s,' "$([ "$RESTORE_ON_OFF" = "1" ] && echo true || echo false)"
+  printf '"boot_service":false,'
+  printf '"speed_profile":"%s",' "$(json_escape "$SPEED_PROFILE")"
+  printf '"pending_request":"%s",' "$(json_escape "$pending")"
+  printf '"last_error":"%s",' "$(json_escape "$last_err")"
+  printf '"peers":'
+  emit_peers_json
+  printf '}\n'
+}
+
+write_state() {
+  tmp="$STATE_FILE.tmp.$$"
+  emit_state_json > "$tmp"
+  chmod 0644 "$tmp" 2>/dev/null || true
+  mv -f "$tmp" "$STATE_FILE"
+}
+
+load_config
+
+cmd="${1:-status}"
+shift 2>/dev/null || true
+
+case "$cmd" in
+  status)
+    write_state
+    cat "$STATE_FILE"
+    ;;
+  load)
+    cmd_load "${1:-}"
+    rc=$?
+    write_state
+    notify_app_state
+    cat "$STATE_FILE"
+    exit "$rc"
+    ;;
+  unload|restore-stock)
+    cmd_unload
+    rc=$?
+    write_state
+    notify_app_state
+    cat "$STATE_FILE"
+    exit "$rc"
+    ;;
+  test-stock-cycle)
+    cmd_test_stock_cycle
+    rc=$?
+    write_state
+    exit "$rc"
+    ;;
+  preflight)
+    cmd_preflight
+    ;;
+  up|start)
+    cmd_start "${1:-$PREFERRED_MODE}"
+    cat "$STATE_FILE"
+    ;;
+  down|stop)
+    cmd_stop
+    cat "$STATE_FILE"
+    ;;
+  toggle)
+    cmd_toggle
+    cat "$STATE_FILE"
+    ;;
+  set-mode|receive-mode)
+    cmd_set_mode "${1:-off}"
+    cat "$STATE_FILE"
+    ;;
+  set-config)
+    cmd_set_config "$@"
+    cat "$STATE_FILE"
+    ;;
+  ensure-radio)
+    cmd_ensure_radio
+    cat "$STATE_FILE"
+    ;;
+  release-radio)
+    cmd_release_radio
+    cat "$STATE_FILE"
+    ;;
+  browse)
+    cmd_browse "${1:-5}"
+    ;;
+  send)
+    cmd_send "$@"
+    ;;
+  accept)
+    cmd_answer "y"
+    ;;
+  decline)
+    cmd_answer "n"
+    ;;
+  cancel-send)
+    cmd_cancel_send
+    ;;
+  cancel-receive)
+    cmd_cancel_receive
+    ;;
+  logs)
+    for f in service.log load.log airdropd.log standalone.log receive.log; do
+      if [ -f "$RUN_DIR/$f" ]; then
+        echo "=== $f ==="
+        tail -n 40 "$RUN_DIR/$f"
+      fi
+    done
+    ;;
+  owly)
+    HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" "$OWLY_BIN" "$@"
+    ;;
+  *)
+    echo "Usage: airdropctl {status|preflight|test-stock-cycle|load|unload|start [ask|auto|send-only]|stop|toggle|set-mode <off|ask|auto|send-only>|set-config [--name .. --dir .. --channel .. --mac .. --speed max|fast|compatible --auto-start 0|1 --load-at-boot 0|1]|ensure-radio|release-radio|browse [secs]|send [--mac ..|--to ..] [--seconds N] [--url .. | files...]|accept|decline|cancel-send|cancel-receive|logs|owly|help}" >&2
+    exit 1
+    ;;
+esac
