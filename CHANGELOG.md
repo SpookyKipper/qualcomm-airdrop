@@ -1,9 +1,20 @@
 # Changelog
 
-All notable changes for the **Xiaomi 15 (`dada`)** port of `qualcomm-airdrop` are documented here.
+All notable changes for the **Xiaomi 15 (`dada`)** and **POCO F8 Pro (`annibale`)** ports of `qualcomm-airdrop` are documented here.
 Upstream `v1.0.0` (`Th0rgal/qualcomm-airdrop`) provides the original Motorola Razr 60 Ultra SM8750/WCN7851 implementation.
 
 ---
+
+## [v2.0.0] - POCO F8 Pro (`annibale`) Port
+- **New device, new Wi-Fi module:** ported the whole stack to the POCO F8 Pro (`annibale`, model `2510DPC44G`, HyperOS 4 / Android 17 `OS4.0.6.0.XPKMIXM`, kernel `6.6.118`), which ships `qca_cld3_kiwi_v2.ko` (`5.2.1.119O`) instead of `peach_v2`. Build output: `qca_cld3_kiwi_v2-baseline.ko` and `qca_cld3_kiwi_v2-awdl.ko`.
+- **`Module.symvers` from the device's own artifacts (`scripts/build/annibale_symvers.py`):** merges vmlinux CRCs mined from `boot_a.img` kallsyms, vendor-module CRCs read from the seven shipped stock `.ko`, and the stock module's own `__versions` table for the exporters this bundle does not ship (`qcom_iommu_util`, `qcom_va_minidump`, `sched-walt`, `hwid`). It refuses to continue unless all `569` stock modversions resolve with zero CRC mismatches (`569 0 0`).
+- **Retargeted ABI gate:** `verify_ko_abi.py` derives the expected module name (`qca_cld3_kiwi_v2`) from the stock reference or `--expected-name` rather than hardcoding `qca_cld3_peach_v2`, and keeps all 13 checks (`this_module` 1536 @ 24, `cfg80211_ops` 1032, `wlan_drv_ops` 144/704, `pld_pcie_ops` 168, zero CFI externals).
+- **`patches/annibale/0001` + `0002`:** regenerated against the `annibale-w-oss` tree so both apply with zero fuzz. `0002` keeps the `NO_RX_PKT_HDR_TLV` restitch guard (`CONFIG_NO_RX_PKT_HDR_TLV=y` in `sun_gki_kiwi-v2_defconfig`) and extends the monitor-coexistence conditions to `TARGET_TYPE_KIWI` (`31`) alongside `TARGET_TYPE_PEACH` (`37`).
+- **New root bundle `poco-f8-pro-airdrop/`:** RAM-only KernelSU/Magisk zip with preflight against the `annibale` codename, kernel `6.6.118`, the stock `qca_cld3_kiwi_v2.ko` SHA-256 and the ten resident modules; `airdropctl`/`airdropd` were retargeted to `/sys/module/qca_cld3_kiwi_v2/parameters` and `/data/adb/poco-f8-pro-airdrop`.
+- **No boot service (locked bootloader):** the `dada` boot hook, `LOAD_AT_BOOT`, boot-loop marker and guard are gone; `airdropd` is started on demand by `airdropctl`, and a reboot is the rollback. `--load-at-boot` is accepted but reported as ignored.
+- **App:** resolves the new module path, defaults the AirDrop name to the device model, and pins its control-center tile once on first launch (`StatusBarManager.requestAddTileService`). Bundle id is unchanged (`com.th0rgal.razrairdrop`), so the same APK serves both devices.
+- **Build script `scripts/build/build_annibale_ko.sh`:** fetches clang r510928 and the Android build-tools by `git` sparse checkout when HTTP archive download is unavailable, clones the pinned Xiaomi trees, shims the two unpublished Xiaomi sub-trees so kconfig parses, and builds/verifies the baseline and AWDL modules.
+- **Packaging:** `scripts/build/package_annibale_bundle.sh` assembles `poco-f8-pro-airdrop-magisk-v2.0.0-OS4.0.6.0-k6.6.118.zip` with `SHA256SUMS.txt` and the companion APK.
 
 ## [v1.9.0] — Mi Share-Style Super Island & History Cancel
 - **Super Island Cancel Button:** Added a Mi Share-style circular progress ring (12-o'clock clockwise blue arc on dark-gray track) wrapping a white `X` cancel button on both sending and receiving HyperOS Super Island cards, plus a standard `Cancel` action in the Android notification shade.
