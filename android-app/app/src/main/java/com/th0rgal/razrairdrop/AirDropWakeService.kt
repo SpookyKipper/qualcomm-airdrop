@@ -84,7 +84,10 @@ class AirDropWakeService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_qs_airdrop)
             .setContentTitle("AirDrop Discoverable")
-            .setContentText("Nearby Apple devices can find and send files to Xiaomi 15")
+            .setContentText(
+                "Nearby Apple devices can find and send files to "
+                    + (AirDropController.readCachedState(Long.MAX_VALUE)?.deviceName ?: "this phone")
+            )
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(openIntent)

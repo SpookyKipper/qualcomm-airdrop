@@ -13,6 +13,10 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
+/** Default AirDrop name: what the phone calls itself before airdropctl reports otherwise. */
+private val DEFAULT_AIRDROP_DEVICE_NAME: String =
+    android.os.Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
+
 /** Inferred device category used to pick the right icon in the UI. */
 enum class DeviceKind { PHONE, LAPTOP, TABLET, OTHER }
 
@@ -80,13 +84,14 @@ data class AirDropState(
     val discoverable: Boolean = false,
     val mode: ReceiveMode = ReceiveMode.OFF,
     val preferredMode: ReceiveMode = ReceiveMode.ASK,
-    val deviceName: String = "Xiaomi 15",
+    val deviceName: String = DEFAULT_AIRDROP_DEVICE_NAME,
     val downloadDir: String = "/sdcard/Download/AirDrop",
     val channel: Int = 6,
     val freq: Int = 2437,
     val mac: String = "02:17:f2:60:00:02",
     val autoStart: Boolean = false,
     val loadAtBoot: Boolean = false,
+    val bootService: Boolean = true,
     val restoreOnOff: Boolean = false,
     val speedProfile: String = "max",
     val pendingRequest: String = "",
@@ -101,6 +106,7 @@ data class SendResult(
 
 object AirDropController {
     private val CTL_CANDIDATES = listOf(
+        "/data/adb/modules/poco-f8-pro-airdrop/bin/airdropctl",
         "/data/adb/modules/xiaomi15-airdrop/bin/airdropctl",
         "/data/adb/modules/razr-airdrop/bin/airdropctl",
         "/data/local/tmp/awdl/airdropctl",
@@ -249,7 +255,7 @@ object AirDropController {
     ): AirDropState {
         val cmd = buildString {
             append("set-config")
-            append(" --name ").append(shellQuote(deviceName.trim().ifBlank { "Xiaomi 15" }))
+            append(" --name ").append(shellQuote(deviceName.trim().ifBlank { DEFAULT_AIRDROP_DEVICE_NAME }))
             append(" --dir ").append(shellQuote(downloadDir.trim().ifBlank { "/sdcard/Download/AirDrop" }))
             append(" --channel ").append(channel)
             append(" --speed ").append(shellQuote(speedProfile))
@@ -274,7 +280,7 @@ object AirDropController {
     suspend fun browse(seconds: Int = 5): Pair<List<AirDropPeer>, String?> {
         val res = runCtl("browse $seconds", timeoutMs = (seconds + 15) * 1000L)
         if (res.exitCode == 127) {
-            return emptyList<AirDropPeer>() to "Magisk module xiaomi15-airdrop is not installed."
+            return emptyList<AirDropPeer>() to "AirDrop module not installed (flash poco-f8-pro-airdrop / xiaomi15-airdrop)."
         }
         if (res.exitCode == -1) {
             return emptyList<AirDropPeer>() to "Root (su) is unavailable."
@@ -446,7 +452,7 @@ object AirDropController {
             return AirDropState(
                 moduleInstalled = false,
                 rootAvailable = true,
-                lastError = "Flash xiaomi15-dada-airdrop-magisk zip in Magisk / KernelSU and reboot.",
+                lastError = "Flash the AirDrop module zip (poco-f8-pro-airdrop / xiaomi15-airdrop) in KernelSU / Magisk and reboot.",
             )
         }
         val jsonLine = extractJsonLine(res.stdout)
@@ -513,13 +519,14 @@ object AirDropController {
             discoverable = obj.optBoolean("discoverable", false),
             mode = ReceiveMode.fromWire(obj.optString("mode", "off")),
             preferredMode = ReceiveMode.fromWire(obj.optString("preferred_mode", "ask")),
-            deviceName = obj.optString("device_name", "Xiaomi 15"),
+            deviceName = obj.optString("device_name", DEFAULT_AIRDROP_DEVICE_NAME),
             downloadDir = obj.optString("download_dir", "/sdcard/Download/AirDrop"),
             channel = obj.optInt("channel", 6),
             freq = obj.optInt("freq", 2437),
             mac = obj.optString("mac", "02:17:f2:60:00:02"),
             autoStart = obj.optBoolean("auto_start", false),
             loadAtBoot = obj.optBoolean("load_at_boot", false),
+            bootService = obj.optBoolean("boot_service", true),
             restoreOnOff = obj.optBoolean("restore_on_off", false),
             speedProfile = obj.optString("speed_profile", "max"),
             pendingRequest = obj.optString("pending_request", ""),

@@ -98,6 +98,7 @@ class MainActivity : ComponentActivity() {
         }
 
         AirDropIsland.ensureChannels(applicationContext)
+        ensureControlCenterShortcut()
 
         setContent {
             val useDark = isSystemInDarkTheme()
@@ -130,6 +131,14 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private fun ensureControlCenterShortcut() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val prefs = getSharedPreferences("airdrop_ui", MODE_PRIVATE)
+        if (prefs.getBoolean("control_center_shortcut_requested", false)) return
+        prefs.edit().putBoolean("control_center_shortcut_requested", true).apply()
+        requestAddQuickSettingsTile()
     }
 
     private fun requestAddQuickSettingsTile() {
@@ -363,7 +372,7 @@ private fun AirDropSettingsScreen(
                             Text(
                                 text = when {
                                     !state.rootAvailable -> "Grant su permission in Magisk / KernelSU"
-                                    !state.moduleInstalled -> "Flash xiaomi15-dada-airdrop-magisk zip and reboot"
+                                    !state.moduleInstalled -> "Flash poco-f8-pro-airdrop-magisk zip and reboot"
                                     state.discoverable -> "${state.deviceName} · ${state.mode.label}"
                                     else -> "AWDL radio idle · Wi-Fi unaffected"
                                 },
