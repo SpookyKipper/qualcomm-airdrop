@@ -14,6 +14,10 @@ OUT_DIR="${OUT_DIR:-$WORK_DIR/out}"
 STOCK_DIR="$REPO_ROOT/stock-artifacts/annibale"
 JOBS="${JOBS:-$(nproc)}"
 EXPECTED_VERMAGIC="6.6.118-android15-8-g0908354dac1b-ab16143355-4k SMP preempt mod_unload modversions aarch64"
+# Symbols the stock module imports but this build does not reference: the hwid exports
+# (unpublished Xiaomi driver, not in the OSS tree) and the netfilter hook registration
+# used only by the OEM NAT-offload path. Same four as the dada port.
+IGNORE_MISSING_STOCK="${IGNORE_MISSING_STOCK:-get_hw_country_version,get_hw_version_platform,nf_register_net_hooks,nf_unregister_net_hooks}"
 LOCALVERSION_ANDROID="-android15-8-g0908354dac1b-ab16143355-4k"
 WLAN_BRANCH="annibale-w-oss"
 WLAN_COMMIT="55250c04057d25d3939ae8334cca6908cde01832"
@@ -203,6 +207,7 @@ build_variant() {
     --symvers "$STOCK_DIR/Module.symvers" \
     --expected-name "qca_cld3_kiwi_v2" \
     --expected-vermagic "$EXPECTED_VERMAGIC" \
+    --ignore-missing-stock "$IGNORE_MISSING_STOCK" \
     --out "$out_report"
 }
 
