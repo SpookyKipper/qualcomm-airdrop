@@ -44,9 +44,9 @@ git and must stay that way. Start at §4.2 (hash re-verification), then §7.3 (`
 | Stock ABI reference | **done** (`parse_ko` on stock `.ko` succeeds, all gate inputs known) |
 | Source trees identified | **done** (exact Xiaomi branches, not CLO guesses) |
 | Patch strategy | **done** (target file + hunk line numbers verified in tree) |
-| `Module.symvers` assembly | **not done** — spec in §7 |
-| Kernel module build | **not done** — spec in §9 |
-| Runtime / on-device bring-up | **not started** |
+| `Module.symvers` assembly | **done** — `569 0 0`, see §18.1 |
+| Kernel module build | **done** — baseline + AWDL, 13/13 ABI checks, see §18.4 |
+| Runtime / on-device bring-up | **bundle shipped, not yet run on hardware** — see §18.6 |
 
 Do **not** start from `scripts/build/build_dada_ko.sh`. That script is the Xiaomi 15
 (`dada` / `peach_v2`) port. `annibale` is `kiwi_v2`. Write a sibling script per §9.
@@ -934,3 +934,104 @@ to a **draft release**, commits no binaries. Adapt for 6.6.118.
   `MiCode/Xiaomi_Kernel_OpenSource` @ `annibale-w-oss`.
 - Prior-art behaviour: `Th0rgal/qualcomm-airdrop`, `DarkXonline/qualcomm-airdrop`,
   `thisismartinn/qualcomm-airdrop-xiaomi` (`docs/NEZHA.md`, `docs/NEZHA-CHECKS.md`).
+
+---
+
+## 18. Implementation status (this repository)
+
+Everything below was produced here, in this tree, against the artifacts in
+`stock-artifacts/annibale/`. It is written as corrections and confirmations to §§0–17,
+not as a replacement for them.
+
+### 18.1 `Module.symvers` — gate result `569 0 0`
+
+`scripts/build/annibale_symvers.py` merges three CRC sources and refuses to write a usable
+table unless every stock modversion resolves:
+
+| Source | Symbols | Notes |
+|---|---|---|
+| vmlinux, CRC-mined from `boot_a.img` kallsyms | 9 116 exported, 9 123 used | `KALLSYMS_ALL=y`, so `__ksymtab*` / `__kcrctab*` zip directly against `__crc_*` |
+| vendor `.ko` (`cfg80211`, `cnss2`, `cnss_nl`, `cnss_prealloc`, `cnss_utils`, `ipam`) | 543 | `__crc_<sym>` symbols, `EXPORT_SYMBOL_GPL` recovered from the `__kcrctab_gpl` section name |
+| stock `qca_cld3_kiwi_v2.ko` `__versions` | 7 (backfill) | exporters whose `.ko` is not in this bundle |
+
+**Correction to §7.2:** the vendor `__kcrctab` entries are **4-byte**, not 64-bit. Reading
+`<Q` yields 139 CRC mismatches; reading `<I` yields zero. The script probes both widths and
+picks the one that reproduces the stock reference, so a future tree with
+`CONFIG_MODULE_REL_CRCS=y` still works.
+
+**The seven backfilled symbols** — all imported by stock, all exported by modules this
+handoff does not ship (`qcom_iommu_util`, `qcom_va_minidump`, `sched-walt`, `hwid`):
+
+```
+get_hw_country_version  get_hw_version_platform  qcom_iommu_get_mappings_configuration
+qcom_va_md_add_region   qcom_va_md_register      qcom_va_md_unregister
+walt_get_cpus_taken
+```
+
+Their CRC is taken from the stock module's own `__versions`, which is authoritative: the stock
+`.ko` loaded against exactly those exporters on this ROM, so the value it recorded is the value
+the kernel compares ours against. `--no-backfill` reproduces the strict view (`569 7 0`).
+Unlike the dada port, `nf_register_net_hooks` / `nf_unregister_net_hooks` **do** resolve here
+(they are vmlinux exports).
+
+### 18.2 §8.3(a) resolved — keep the `NO_RX_PKT_HDR_TLV` hunk
+
+`CONFIG_NO_RX_PKT_HDR_TLV=y` in `qcacld-3.0/configs/sun_gki_kiwi-v2_defconfig:144`, and
+`qcacld-3.0/configs/config_to_feature.h:1732` defines `NO_RX_PKT_HDR_TLV (1)` under it. Hunk 1
+of `0002` is therefore correctness-critical on `kiwi_v2` and is kept.
+
+### 18.3 §8.3(b) resolved — `TARGET_TYPE_KIWI` is 31
+
+`qca-wifi-host-cmn/hif/inc/target_type.h:75` defines `TARGET_TYPE_KIWI 31`; `PEACH` is 37
+(`:103`). Both coexistence conditions in `dp_mon_ht2_rx_ring_cfg()` now read
+`(target_type == TARGET_TYPE_PEACH || target_type == TARGET_TYPE_KIWI)`. `awdl_lmac` discovery
+is untouched — no forced LMAC value.
+
+### 18.4 Patches and build
+
+`patches/annibale/0001-qcacld-3.0-kiwi-concurrent-awdl.patch` and
+`patches/annibale/0002-qca-wifi-host-cmn-kiwi-awdl-mon-coexist-5.2.1.119O.patch` are
+regenerated from the pinned `annibale-w-oss` tree and apply with **zero fuzz**
+(`git -C <wlan> apply <patch>`). `0001` differs from the shared SoC patch only in hunk offsets
+and one context line: `wlan_hdd_del_monitor()` in `wlan_hdd_main.c` ends `hdd_close_adapter(...)`
+followed directly by `}`, with no trailing blank line, so `hdd_awdl_on_mon_stop(adapter)` is
+inserted there by hand and the hunk regenerated.
+
+`scripts/build/build_annibale_ko.sh` performs §9 end to end. Two things it has to shim that
+§9 does not mention:
+
+1. `drivers/misc/Kconfig` sources `drivers/misc/hwid/Kconfig`, and
+   `drivers/power/supply/Kconfig` sources `drivers/power/supply/mca/Kconfig`, but neither tree
+   is published — the latter is a symlink into `vendor/xiaomi/proprietary/mca/`. Both are
+   replaced with empty `Kconfig` + `Makefile` shims so `olddefconfig` can parse. No CONFIG
+   symbol for either appears in the device config, so nothing is lost.
+2. `make prepare scripts` does not produce `$KBUILD_OUT/scripts/module.lds` here, which makes
+   `Makefile.modfinal` report `No rule to make target 'qca_cld3_kiwi_v2.ko'`. The script
+   preprocesses `scripts/module.lds.S` explicitly (same step `build_dada_ko.sh` already had).
+   `bc` is taken from the platform build-tools (`gavinhoward-bc`), `pahole` from the kernel
+   build-tools.
+
+### 18.5 ABI receipts
+
+`docs/abi-receipts/annibale/baseline_abi_report.json` and `awdl_abi_report.json` hold the full
+`verify_ko_abi.py` output. With
+`--ignore-missing-stock get_hw_country_version,get_hw_version_platform,nf_register_net_hooks,nf_unregister_net_hooks`
+all thirteen checks pass on both variants, including `this_module` 1536 @ offset 24,
+`cfg80211_ops` 1032, `wlan_drv_ops` 144/704, `pld_pcie_ops` 168 and zero CFI externals. The
+four ignored symbols are the same four the dada port ignores; they are code paths this config
+does not compile (hwid is unpublished, the netfilter hook path is OEM-only). Any *other* delta
+fails the gate.
+
+### 18.6 What still needs the device
+
+- The shipped bundle (`poco-f8-pro-airdrop/`, §10 model) has never been run on hardware: the
+  firmware go/no-go (NDI + monitor vdev concurrency, `00:17:f2` Action and `0x0088` QoS-DATA
+  acceptance) is §15.1 and cannot be answered off-device.
+- `scripts/collect_annibale_device_info.sh` gathers what is still unknown without releasing root
+  reach: the HyperOS 4 focus/Island protocol version, whether `su` survives a killed parent, the
+  live `dp_rx_mon_*` path and `soc->rx_pkt_tlv_size` equality (§11.3), plus the stock driver
+  hash and resident module set.
+- The app is unchanged functionally; it only learned the new module path, the `boot_service`
+  flag and a one-time control-center tile pin. HyperOS 4 island rendering still has to be
+  confirmed on the device (the app reads `notification_focus_protocol` and falls back to a
+  standard notification if it is absent).
