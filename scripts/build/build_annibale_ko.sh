@@ -172,6 +172,15 @@ make "${MAKE_COMMON[@]}" olddefconfig
 echo "[4/7] Building kernel prepare + scripts..."
 make -k "${MAKE_COMMON[@]}" -j"$JOBS" prepare scripts
 
+# `prepare scripts` does not emit scripts/module.lds here, and without it
+# Makefile.modfinal fails with "No rule to make target ... <module>.ko".
+"$CC" -E -P -D__KERNEL__ -D__ASSEMBLY__ -DLINKER_SCRIPT \
+  -I"$KROOT/arch/arm64/include" -I"$KBUILD_OUT/arch/arm64/include/generated" \
+  -I"$KROOT/include" -I"$KBUILD_OUT/include" \
+  -include "$KROOT/include/linux/kconfig.h" \
+  "$KROOT/scripts/module.lds.S" \
+  -o "$KBUILD_OUT/scripts/module.lds"
+
 # 5. Module.symvers: vmlinux CRCs from boot_a.img kallsyms + vendor .ko CRCs, gated on
 #    the 569 stock modversions before a single source file is compiled.
 echo "[5/7] Assembling Module.symvers (569-symbol gate)..."
