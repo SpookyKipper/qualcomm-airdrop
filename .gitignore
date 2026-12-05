@@ -1,8 +1,4 @@
-stock-artifacts/deps/
-stock-artifacts/qca_cld3_peach_v2.ko
-stock-artifacts/dada/stock_qca_cld3_peach_v2.ko
-stock-artifacts/annibale/ko/
-stock-artifacts/annibale/boot_a.img
+
 dist/
 *.log
 *.pcap
