@@ -1,0 +1,936 @@
+# POCO F8 Pro (`annibale`) — Native AirDrop Port: Build Handoff
+
+Self-contained handoff for building and validating a native Apple AirDrop (AWDL) kernel
+driver module for the **POCO F8 Pro (`annibale`)**, a fork target of
+[`Th0rgal/qualcomm-airdrop`](https://github.com/Th0rgal/qualcomm-airdrop) via
+[`DarkXonline/qualcomm-airdrop`](https://github.com/DarkXonline/qualcomm-airdrop).
+
+Everything in §1–§6 was **verified against the physical device or its dumped partitions**.
+Sections marked **TO CONFIRM** are the only unknowns, and each one includes the exact
+procedure to resolve it. Nothing here requires asking the device owner a question.
+
+### This directory
+
+`stock-artifacts/annibale/` is the complete handoff. Nothing is committed to git; move the
+directory as a unit.
+
+```
+stock-artifacts/annibale/
+├── PORT-ANNIBALE.md          this document
+├── stock_ko_abi.json         --stock-json input for verify_ko_abi.py (569 modversions)
+├── stock_ko_abi.txt          human-readable summary of the above
+├── boot_ikconfig.config      kernel config, extracted from boot_a.img
+├── config.gz                 device /proc/config.gz, verbatim
+├── kernel_banner.txt         full kernel banner string
+├── sun_perf.config           } from MiCode/Xiaomi_Kernel_OpenSource @ annibale-w-oss
+├── annibale_perf.config      }   arch/arm64/configs/vendor/
+├── vendor_ko_sha256.txt      hashes of all seven .ko
+├── boot_a.img                boot v4, 96 MB
+└── ko/                       the seven vendor modules, 29 MB
+    ├── qca_cld3_kiwi_v2.ko   cfg80211.ko    cnss2.ko
+    └── cnss_utils.ko         cnss_nl.ko     cnss_prealloc.ko    ipam.ko
+```
+
+Everything is present and hash-verified. All of the above except this document is untracked in
+git and must stay that way. Start at §4.2 (hash re-verification), then §7.3 (`569 0 0`), then §9.
+
+---
+
+## 0. Status
+
+| Item | State |
+|---|---|
+| Device recon | **done** |
+| Stock ABI reference | **done** (`parse_ko` on stock `.ko` succeeds, all gate inputs known) |
+| Source trees identified | **done** (exact Xiaomi branches, not CLO guesses) |
+| Patch strategy | **done** (target file + hunk line numbers verified in tree) |
+| `Module.symvers` assembly | **not done** — spec in §7 |
+| Kernel module build | **not done** — spec in §9 |
+| Runtime / on-device bring-up | **not started** |
+
+Do **not** start from `scripts/build/build_dada_ko.sh`. That script is the Xiaomi 15
+(`dada` / `peach_v2`) port. `annibale` is `kiwi_v2`. Write a sibling script per §9.
+
+---
+
+## 1. Target device (VERIFIED)
+
+| Field | Value |
+|---|---|
+| Codename | `annibale` |
+| Board / Kleaf platform | `sun` (`xiaomi_sm8750_common.bzl`) |
+| Model | `2510DPC44G` |
+| SoC | Qualcomm SM8750-AB (Snapdragon 8 Elite) |
+| OS | HyperOS 4, **Android 17** — `CP2A.260605.016`, incremental `OS4.0.6.0.XPKMIXM` |
+| Fingerprint | `POCO/annibale_global/annibale:17/CP2A.260605.016/OS4.0.6.0.XPKMIXM:user/release-keys` |
+| Region | `ro.miui.region=HK`, `ro.boot.hwc=GL` (Global / Hong Kong) |
+| Bootloader | **LOCKED** — `ro.boot.flash.locked=1`, `ro.boot.verifiedbootstate=green` |
+| Root | temp root (shark-en kernel exploit) + SukiSU Nova, NyaZygisk 2.6, Vector 2.2 |
+| Play Integrity | must keep working — treat as a hard constraint |
+
+### Kernel
+
+```
+Linux version 6.6.118-android15-8-g0908354dac1b-ab16143355-4k (kleaf@build-host)
+(Android (11368308, +pgo, +bolt, +lto, +mlgo, based on r510928) clang version 18.0.0
+(https://android.googlesource.com/toolchain/llvm-project 477610d4d0d988e69dbc3fae4fe86bff3f07f2b5),
+LLD 18.0.0) #1 SMP PREEMPT Thu Aug 20 09:40:32 UTC 2026
+```
+
+`android15` here is the **GKI branch name** (`android15-6.6`), not the OS version. The
+userland is Android 17. Do not let that confuse the config choice.
+
+**Expected vermagic** (this is the value to hard-code in `verify_ko_abi.py --expected-vermagic`):
+
+```
+6.6.118-android15-8-g0908354dac1b-ab16143355-4k SMP preempt mod_unload modversions aarch64
+```
+
+**`localversion-android` file content** (used in §9):
+
+```
+-android15-8-g0908354dac1b-ab16143355-4k
+```
+
+### Wi-Fi
+
+| Field | Value |
+|---|---|
+| Module | **`qca_cld3_kiwi_v2.ko`** (NOT `peach_v2`) |
+| Driver version | **`5.2.1.119O`** — same as the Xiaomi 15's `peach_v2` |
+| Size | 20 228 728 bytes |
+| SHA-256 | `09624e34971205a162756615e7d632b73ff53eec7209f87160c7471dad9a70fd` |
+| Stock vermagic | `6.6.57-android15-8-4k SMP preempt mod_unload modversions aarch64` |
+| Signed | **no** (no `~Module signature appended~`) |
+| `depends` | `cfg80211,cnss_prealloc,qcom_iommu_util,ipam,sched-walt,qcom_va_minidump,cnss_nl,hwid,cnss_utils,cnss2` |
+| Firmware | `WCSS_VERSION 2219` in `hw/kiwi/v2/wcss_version.h` |
+
+`hwid` has no `.ko` on disk yet **does** appear in `/sys/module` — it is built-in. The
+dependency string is therefore only partly meaningful; see §12 for the correct runtime
+check.
+
+Resident modules (all ten verified present in `/sys/module` on device):
+
+```
+cfg80211 cnss2 cnss_nl cnss_prealloc cnss_utils hwid ipam
+qcom_iommu_util qcom_va_minidump sched_walt
+```
+
+Note `rproc_qcom_common` and `qmi_helpers` are **absent** on this device, unlike `peach_v2`.
+
+---
+
+## 2. Why this port is expected to work
+
+`kiwi_v2` is not a foreign driver generation. Its ABI and capability surface is
+byte-identical or equivalent to `peach_v2` at the same `5.2.1.119O` version:
+
+| Symbol | `peach_v2` (Xiaomi 15, known working) | `kiwi_v2` (annibale) |
+|---|---|---|
+| `wlan_hdd_cfg80211_ops` | 1032 | **1032** |
+| `wlan_drv_ops` (pld_driver_ops) | 144 | **144** |
+| `net_device_ops` / `wlan_mon_drv_ops` | 704 | **704** |
+| `pld_pcie_ops` | 168 | **168** |
+| `__this_module` | 1536 @ offset 24 | **1536 @ offset 24** |
+| modversions entries | 581 | **569** |
+
+Capability markers present in the stock `kiwi_v2.ko` (counts from `strings`):
+
+| Marker | Result |
+|---|---|
+| `WMI_VDEV_ADD_MAC_ADDR_TO_RX_FILTER_CMDID` | present |
+| `send_set_mac_addr_rx_filter_cmd_tlv` | present |
+| `tgt_p2p_register_macaddr_rx_filter_evt_handler` | present |
+| NDI / NAN datapath | 1044 hits |
+| monitor mode (`dp_mon`, `mon_mode`) | 583 hits |
+| `wlan_mon_drv_ops` | present |
+| `awdl` | 0 (expected — the patch adds it) |
+
+All three patch-0001 hook points exist verbatim in the stock `.ko`:
+`hdd_open_adapter`, `hdd_close_adapter`, `osif_vdev_sync_register`,
+`sme_check_for_duplicate_session`, `netif_tx_wake_all_queues`.
+
+The `sun_gki_kiwi-v2_defconfig` already enables `CONFIG_FEATURE_MONITOR_MODE_SUPPORT=y`,
+`CONFIG_QCACLD_FEATURE_NAN=y`, `CONFIG_FEATURE_COEX=y`, `CONFIG_IPA_OFFLOAD=y`,
+`CONFIG_QCA_MONITOR_PKT_SUPPORT=y`.
+
+---
+
+## 3. Source pins (VERIFIED to exist)
+
+### Wi-Fi driver — the exact tree this `.ko` was built from
+
+```
+https://github.com/MiCode/vendor_qcom_opensource_wlan
+branch: annibale-w-oss
+commit: 55250c04057d25d3939ae8334cca6908cde01832   (2026-03-13)
+message: "Kernel: Xiaomi wlan changes for REDMI K90 / POCO F8 Pro Android W"
+```
+
+Top-level layout — this repo supplies **five** of the six things a build needs:
+
+```
+fw-api/                 → symlink as qcacld-3.0/api
+platform/               → --wlan-platform-inc platform/inc
+qca-wifi-host-cmn/      → symlink as qcacld-3.0/cmn
+qcacld-3.0/
+utils/
+wlan-devicetree/
+```
+
+Only **dataipa** is external (§9.4).
+
+### Kernel
+
+```
+https://github.com/MiCode/Xiaomi_Kernel_OpenSource
+branch: annibale-w-oss
+commit: f66f8c8bcbe38044fab61d44ea7f7c224f82b3ea
+```
+
+The tree's `Makefile` has `SUBLEVEL = 57`; the device runs `6.6.118`. Apply the same
+`sed` the dada port uses (see §9.3).
+
+Config fragments, `arch/arm64/configs/vendor/`:
+
+| File | Lines |
+|---|---|
+| `annibale_perf.config` | 27 |
+| `annibale_consolidate.config` | 15 |
+| `sun_perf.config` | 422 |
+| `sun_consolidate.config` | 32 |
+
+`sun_perf.config` differs from the Xiaomi 15's by only 24 lines — same `sun` platform.
+
+### Reference ports (read-only, for patch provenance)
+
+| Repo | Use |
+|---|---|
+| `Th0rgal/qualcomm-airdrop` | original Razr 60 Ultra `peach_v2` port, `patches/0001`, `patches/0002` |
+| `DarkXonline/qualcomm-airdrop` | Xiaomi 15 `dada` port — hardened module, boot-loop guard, `patches/dada/0002` |
+| `thisismartinn/qualcomm-airdrop-xiaomi` | Xiaomi 17 Ultra `nezha` port — ACK 6.12.69, CI workflow, vendor-CRC tooling |
+
+---
+
+## 4. Artifacts on hand
+
+All in the Taildrop folder that accompanied this handoff. Verify the hashes before use.
+
+| File | Size | SHA-256 / notes |
+|---|---|---|
+| `boot_a.img` | 100 663 296 | Android boot v4, `header_size` 1584, `kernel_size` 36 801 024 |
+| `vendor_boot_a.img` | 100 663 296 | `VNDRBOOT`. **Not needed** — vendor ramdisk plays no part in ABI |
+| `config.gz` | 45 748 | `/proc/config.gz`; decompressed 211 882 B, sha256 `9aa0063c296300a886fe13c23b95030212c61587d790424151f1baaa9aa5de9d` |
+| `qca_cld3_kiwi_v2.ko` | 20 228 728 | `09624e34971205a162756615e7d632b73ff53eec7209f87160c7471dad9a70fd` |
+| `cfg80211.ko` | 2 628 952 | `61897087a3d9eaf45c8df0d5ec0e67bf34505e559e20e739e0fa1b3f5b0c3eee` |
+| `cnss2.ko` | 1 169 936 | vendor module, 74 `__crc_*` |
+| `cnss_utils.ko` | 33 936 | 16 `__crc_*` |
+| `cnss_nl.ko` | 15 240 | 3 `__crc_*` |
+| `cnss_prealloc.ko` | 25 408 | 7 `__crc_*` |
+| `ipam.ko` | 6 188 272 | 293 `__crc_*` |
+
+`boot_a.img` structure (parse with the same code as `extract_dada_stock.py`):
+
+- offset 0: `ANDROID!`, `kernel_size` at +8 (u32 LE) = 36 801 024
+- kernel blob starts at page boundary 4096, raw uncompressed ARM64 `Image` (starts `MZ`)
+- `Linux version 6.6.118-…` banner at kernel offset 17 432 858
+- `IKCFG_ST` marker at kernel offset **18 154 752**; gzip stream runs from `+8` to `IKCFG_ED`
+
+Cross-check already performed: the IKCONFIG extracted from `boot_a.img` is **byte-identical**
+to the supplied `config.gz`. The `.D02` hotfix suffix on the device does not desync the
+boot partition from the published ROM lineage.
+
+### 4.1 Already generated — present in this directory
+
+`stock-artifacts/annibale/` — generated and validated during this handoff. Do not regenerate
+unless a hash below fails to match.
+
+| File | Notes |
+|---|---|
+| `stock_ko_abi.json` | the `--stock-json` input for `verify_ko_abi.py`; 569 modversion entries, key layout identical to `stock-artifacts/dada/stock_ko_abi.json` |
+| `stock_ko_abi.txt` | human-readable summary of the above |
+| `boot_ikconfig.config` | 211 882 B, sha256 `9aa0063c296300a886fe13c23b95030212c61587d790424151f1baaa9aa5de9d`, extracted from `boot_a.img` |
+| `config.gz` | the device's `/proc/config.gz`, copied verbatim |
+| `kernel_banner.txt` | full banner string |
+| `annibale_perf.config`, `sun_perf.config` | from `MiCode/Xiaomi_Kernel_OpenSource` @ `annibale-w-oss`, `arch/arm64/configs/vendor/` |
+| `vendor_ko_sha256.txt` | hashes of all seven `.ko` — the binaries themselves are **not** committed (repo precedent, matches the `nezha` port) |
+
+**Validated:** `verify_ko_abi.py` was run against the stock `.ko` using this JSON. It parsed
+cleanly and reported `this_module_size_match`, `this_module_name_offset_match`,
+`cfg80211_ops_size_match`, `wlan_drv_ops_sizes_match`, `pld_pcie_ops_size_match`,
+`zero_cfi_external_symbols`, `vermagic_flags_match` all `true`. That also demonstrates the
+mechanism that lets a `6.6.57`-built module load on a `6.6.118` kernel: with
+`CONFIG_MODVERSIONS=y`, the version prefix of vermagic is not compared, only the flags
+suffix — which is why `--expected-vermagic` and the internal `vermagic_flags_match` check both
+exist.
+
+### 4.2 Driver inputs — present in `ko/` and alongside this file
+
+All eight are already in place and hash-verified. They are deliberately **not** committed to
+git: 125 MB total, ABI-locked to one ROM build, and no derivation value. This matches the
+`nezha` port's "no binaries in git" rule. Keep them untracked:
+
+```gitignore
+stock-artifacts/annibale/ko/
+stock-artifacts/annibale/*.img
+```
+
+```
+stock-artifacts/annibale/ko/qca_cld3_kiwi_v2.ko
+stock-artifacts/annibale/ko/cfg80211.ko
+stock-artifacts/annibale/ko/cnss2.ko
+stock-artifacts/annibale/ko/cnss_utils.ko
+stock-artifacts/annibale/ko/cnss_nl.ko
+stock-artifacts/annibale/ko/cnss_prealloc.ko
+stock-artifacts/annibale/ko/ipam.ko
+stock-artifacts/annibale/boot_a.img
+```
+
+Re-verify before use; a mismatch invalidates the whole ABI chain
+(`cd stock-artifacts/annibale && sha256sum -c <(sed 's|  |  ko/|' vendor_ko_sha256.txt)`):
+
+| File | Bytes | SHA-256 |
+|---|---|---|
+| `ko/qca_cld3_kiwi_v2.ko` | 20 228 728 | `09624e34971205a162756615e7d632b73ff53eec7209f87160c7471dad9a70fd` |
+| `ko/cfg80211.ko` | 2 628 952 | `61897087a3d9eaf45c8df0d5ec0e67bf34505e559e20e739e0fa1b3f5b0c3eee` |
+| `ko/cnss2.ko` | 1 169 936 | `2d3be12cd9a0d94c0bcba711a22177320efce065c4a3409b4b38eac664b0dcbb` |
+| `ko/cnss_utils.ko` | 33 936 | `6cabab29beae26e02cdae4745592a6d16b90b453fee2d9fd60a987f67dbe181f` |
+| `ko/cnss_nl.ko` | 15 240 | `7d9770d90ec2ef5d4c7678801ff16e982ac01f7b23aa42d0a1519d2f9fd1ce8e` |
+| `ko/cnss_prealloc.ko` | 25 408 | `c67daf1ba4dc613ee35dd2a062d111eece5b86b88c31ca509622a1a774f1e876` |
+| `ko/ipam.ko` | 6 188 272 | `c9f14a122590a417b7cc8e9ea2246341a13638da7723c948d59a809de82941f2` |
+| `boot_a.img` | 100 663 296 | `e4a76e44783ff98dc0802876f7769cc84dd4ae0fdd139030d0f4fd38faab067e` |
+| `config.gz` | 45 748 | `726dd5d33e7dc5ce33e35c90b1e88e3179cf0e7fb6c7864cb4de19f0a94fe0a4` |
+
+All are plain read-only copies of `/vendor_dlkm/lib/modules/*.ko` and `/dev/block/by-name/boot_a`
+taken with `su -c cp` / `su -c dd`. No personal data: verified free of serial numbers, MAC
+addresses, IMEIs, e-mail addresses and build-host paths. The only long digit runs are clang
+`.llvm.<hash>` suffix names. `boot_a.img` has an empty v4 cmdline and no `androidboot.serialno`.
+
+**Add `stock-artifacts/annibale/ko/` and `stock-artifacts/annibale/*.img` to `.gitignore`
+before dropping them in**, so they cannot be committed by accident.
+
+Not needed: `vendor_boot_a.img` (the vendor ramdisk plays no part in ABI), and nothing else
+from the source folder.
+
+---
+
+## 5. Kernel config facts that gate the build
+
+From `config.gz` (VERIFIED):
+
+| Symbol | Value | Consequence |
+|---|---|---|
+| `CONFIG_MODVERSIONS` | `y` | every external symbol needs a CRC |
+| `CONFIG_MODULE_SIG` | `y` | — |
+| `CONFIG_MODULE_SIG_FORCE` | **not set** | unsigned modules may load |
+| `CONFIG_MODULE_SIG_PROTECT` | `y` | see §11.1 |
+| `CONFIG_MODULE_SIG_ALL` | `y` | **must be disabled in our build** |
+| `CONFIG_TRIM_UNUSED_KSYMS` | `y` | **must be disabled in our build** |
+| `CONFIG_UNUSED_KSYMS_WHITELIST` | `"abi_symbollist.raw"` | **must be cleared** |
+| `CONFIG_LTO_NONE` | `y` | no LTO; keep it that way |
+| `CONFIG_CFI_CLANG` | `y` | **module must be built with CFI** |
+| `CONFIG_ARM64_PTR_AUTH` | `y` | replicate |
+| `CONFIG_SHADOW_CALL_STACK` | `y` | replicate |
+| `CONFIG_KALLSYMS` / `KALLSYMS_ALL` | `y` / `y` | kallsyms mining from `boot_a.img` works |
+| `CONFIG_DEBUG_INFO_BTF` / `_BTF_MODULES` | `y` / `y` | may be disabled for our module — BTF is not ABI |
+| `CONFIG_IKCONFIG` / `_PROC` | `y` / `y` | config is authoritative |
+| `CONFIG_CFG80211` | **not set** | `cfg80211` is a *vendor module*, not in-kernel |
+
+That last row is the important trap: `CONFIG_NL80211_TESTMODE` and friends determine
+`struct cfg80211_ops`'s size, and **cannot** be read from `config.gz`. Carry the same
+overrides the dada port uses (§9.5) and prove the result against the 1032-byte check.
+
+---
+
+## 6. Stock ABI reference — target values
+
+Produced by running the repo's own parser against the stock `.ko`
+(`scripts/build/verify_ko_abi.py::parse_ko`). This is what the built module must reproduce:
+
+```json
+{
+  "name": "qca_cld3_kiwi_v2",
+  "vermagic": "6.6.57-android15-8-4k SMP preempt mod_unload modversions aarch64",
+  "this_module_size": 1536,
+  "this_module_name_offset": 24,
+  "symbol_sizes": {
+    "wlan_hdd_cfg80211_ops": [1032],
+    "wlan_drv_ops": [144, 704],
+    "pld_pcie_ops": [168]
+  },
+  "versions_count": 569,
+  "undefined_count": 568,
+  "cfi_undefined": [],
+  "signature_trailer_present": false,
+  "comment": "Android (11368308, +pgo, +bolt, +lto, +mlgo, based on r510928) clang version 18.0.0"
+}
+```
+
+Note `vermagic` here is the **DDK base** (`6.6.57`), not the running kernel's. Both must be
+tracked separately — `verify_ko_abi.py` already supports this via `--expected-vermagic`
+plus its internal `vermagic_flags_match` check against the stock string's suffix.
+
+---
+
+## 7. `Module.symvers` assembly — the critical step
+
+569 modversion symbols must resolve at modpost time with **exactly** the CRCs the stock
+module expects. If any is missing, modpost writes CRC `0` and the module fails at `insmod`
+with `disagrees about version of symbol`. If any is wrong, same failure.
+
+Two sources:
+
+### 7.1 vmlinux half — from `boot_a.img`
+
+`CONFIG_KALLSYMS_ALL=y`, so `__crc_*` data symbols are in kallsyms.
+
+Implement with the existing helper, which already handles 6.6 ARM64:
+
+```python
+import importlib.util
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("x", "scripts/build/extract_dada_stock.py")
+x = importlib.util.module_from_spec(spec); spec.loader.exec_module(x)
+
+d = Path("stock-artifacts/annibale/boot_a.img").read_bytes()
+kernel = d[4096:4096 + int.from_bytes(d[8:12], "little")]
+symvers = x.extract_vmlinux_symvers(kernel)   # {name: (crc_hex, export_type, namespace)}
+```
+
+`extract_vmlinux_symvers` locates `__start___ksymtab` / `__stop___ksymtab` /
+`__start___ksymtab_gpl` / `__stop___ksymtab_gpl` (and the `_gpl_future` / namespace
+variants) via kallsyms, then zips them with the `__crc_*` values. If it fails, the
+fallback is to walk `__ksymtab_strings` and `__kcrctab` directly — the dada port did not
+need the fallback on 6.6.118, but `annibale` is a different build of the same version, so
+verify the returned dict is non-trivial (expect on the order of 10 000+ entries; the dada
+artefact had 14 165 lines).
+
+### 7.2 Vendor-module half — from the six `.ko`
+
+For each of `cfg80211`, `cnss2`, `cnss_utils`, `cnss_nl`, `cnss_prealloc`, `ipam`:
+
+- `__crc_<sym>` symbols are `NOTYPE LOCAL` with `st_value` = byte offset into a
+  `__kcrctab`/`__kcrctab_gpl` section.
+- `CONFIG_MODULE_REL_CRCS` is **not set**, so CRCs are full 64-bit absolute values.
+- Read `<Q` at `section_offset + st_value` for the named section.
+
+Emit lines in the standard format:
+
+```
+0x<crc:08x>\t<name>\t<module>\t<EXPORT_SYMBOL|EXPORT_SYMBOL_GPL>\t<namespace>
+```
+
+The third field is free-form; modpost only uses it for diagnostics. If the export type is
+awkward to recover, `EXPORT_SYMBOL` is acceptable — the module's licence is
+`Dual BSD/GPL`, so GPL-only resolution will not be refused. Namespaces should be preserved
+where known; the AWDL module does not import any namespaced symbol, so an empty field is
+fine if in doubt.
+
+Priority reference: `thisismartinn/qualcomm-airdrop-xiaomi`,
+`scripts/build/nezha_vendor_symvers.py` and `nezha_stock_symvers.py` implement exactly this
+pattern, including `KBUILD_EXTRA_SYMBOLS` generation.
+
+### 7.3 Merge and self-validate **before** any compile
+
+This is the gate that makes or breaks the port, and it needs no compiler:
+
+```python
+stock = parse_ko(Path("qca_cld3_kiwi_v2.ko"))["versions"]      # 569 entries
+symvers = {**vmlinux_half, **vendor_half}
+
+missing = [k for k in stock if k not in symvers]
+mismatch = {k: (stock[k], symvers[k]) for k in stock if k in symvers and stock[k] != symvers[k]}
+print(len(stock), len(missing), len(mismatch))
+```
+
+**Pass criterion: `569 0 0`.** Anything else means the CRC decode is wrong — fix it here,
+not after a 20-minute build. Expect a handful of symbols to legitimately need
+`--ignore-missing-stock`; the dada port needed exactly four:
+`get_hw_country_version,get_hw_version_platform,nf_register_net_hooks,nf_unregister_net_hooks`.
+Check whether annibale needs the same set or a different one, and record it.
+
+Output: `stock-artifacts/annibale/Module.symvers` (plus the merged JSON receipt).
+
+---
+
+## 8. Patch strategy
+
+### 8.1 `0001` — qcacld-3.0 concurrent AWDL
+
+- File: `patches/0001-qcacld-3.0-sm8750-concurrent-awdl.patch` (1884 lines)
+- Path prefix: `a/components/...`, `a/core/hdd/...` → apply with `-C qcacld-3.0/`
+- SoC-level, not chip-specific. `nezha` (a different chip, 6.12, newer qcacld) applied all
+  hunks with offsets up to +263 lines and only hand-merged **one** rejected hunk: the
+  `hdd_awdl_ndi_create/destroy` block appended after `hdd_ndp_peer_departed_handler()` in
+  `wlan_hdd_nan_datapath.c`. Expect the same order of trouble here and nothing worse.
+- Creates `core/hdd/src/wlan_awdl_api.h`, `core/hdd/src/wlan_hdd_awdl.h`,
+  `core/wma/src/wma_awdl_bridge.h`; modifies `target_if_p2p.c`, `wlan_hdd_main.c`,
+  `wlan_hdd_nan_datapath.c`, `wma_data.c`, `wma_dev_if.c`.
+- Provides the `awdl_*` module parameters and the three predicates patch 0002 calls:
+  `hdd_awdl_mon_coexist_owned()`, `hdd_awdl_mon_regular_rx()`, `hdd_awdl_mon_mo_data_rx()`.
+  They resolve inside the same module, so no `EXPORT_SYMBOL` is required.
+
+### 8.2 `0002` — qca-wifi-host-cmn monitor coexistence
+
+Use **`patches/dada/0002-qca-wifi-host-cmn-peach-awdl-mon-coexist-5.2.1.119O.patch`**.
+Its content is correct for `annibale`; do not import the `nezha` copy.
+
+Verified facts in the `annibale-w-oss` tree:
+
+| Item | Location |
+|---|---|
+| `dp_rx_mon_dest_1.0.c` | exists |
+| `dp_rx_mon_restitch_mpdu_from_msdus()` | line **1750** |
+| hunk-1 context (`rx_desc = qdf_nbuf_data(head_msdu);` etc.) | line **1869** — the patch's hunk is `@@ -1869,6 +1869,14 @@`, i.e. **zero offset** |
+| `dp_rx_mon_restitch_mpdu()` dispatcher | line 2525 (this is the symbol visible in the `.ko`) |
+| `dp_update_num_mac_rings()` | `dp_mon_filter.c` line 300 |
+| `dp_mon_ht2_rx_ring_cfg()` | `dp_mon_filter.c` line 313 |
+| guard | `dp_mon_mode_local_pkt_capture(soc)` at line 324 |
+
+The guard name is why the **dada** variant is correct and the **razr** variant is not.
+`patches/0002-qca-wifi-host-cmn-peach-awdl-mon-coexist.patch` (razr) still uses
+`dp_mon_skip_filter_config(soc)` and will not apply. All three published variants carry the
+same `awdl_lmac` LMAC-awareness block (`awdl_lmac = -1`, no forcing), so nothing is lost by
+using the dada copy. Hunk 2–4 offsets will land around −8 to −19 lines; `git apply` absorbs
+that.
+
+Apply from the `qca-wifi-host-cmn/` directory (its paths are `a/dp/...`), not from the wlan
+repo root.
+
+> **Correction to earlier reasoning:** `dp_rx_mon_restitch_mpdu_from_msdus` is *absent from
+> the `.ko` symbol table* because the compiler inlined it into the `dp_rx_mon_restitch_mpdu`
+> dispatcher. It was never removed or renamed. The patch target is the file named in the
+> patch, at the line the patch claims.
+
+### 8.3 Two known edits inside `0002`
+
+**(a) `NO_RX_PKT_HDR_TLV` guard — resolve this first (TO CONFIRM).**
+
+`hal/wifi3.0/kiwi/hal_kiwi.c:773` and `hal/wifi3.0/peach/hal_peach.c:1275` both reference
+the macro under `#ifdef`, so the define lives elsewhere. Find it:
+
+```bash
+cd wlan-ann            # full (non-blob-filtered) checkout
+git grep -n "define NO_RX_PKT_HDR_TLV"
+git grep -rn "NO_RX_PKT_HDR_TLV" -- 'qca-wifi-host-cmn/hif/*' 'qca-wifi-host-cmn/qdf/*' 'qca-wifi-host-cmn/dp/*'
+```
+
+- If defined for the `sun`/`kiwi-v2` build → keep hunk 1. It is **correctness-critical**:
+  without it the code calls `hal_rx_desc_get_80211_hdr()` on a descriptor with no 802.11
+  header TLV, reads a garbage offset, and can deliver corrupt frames to `awdlmon0`.
+- If not defined → delete hunk 1. The TLV is present and the path is fine.
+
+Check `CONFIG_QCA_WIFI_MONITOR_MODE_NO_MSDU_START_TLV_SUPPORT=y` (already on in
+`sun_gki_kiwi-v2_defconfig`) as a related but distinct knob; it concerns MSDU_START, not the
+802.11 header TLV. Do not treat it as a substitute.
+
+**(b) `TARGET_TYPE_PEACH` → include kiwi.**
+
+The LMAC block in `0002` contains:
+
+```c
+if (awdl_lmac >= 0 && target_type == TARGET_TYPE_PEACH && …
+```
+
+Extend the condition to accept the kiwi target. Locate the enum first:
+
+```bash
+git grep -n "TARGET_TYPE_PEACH" -- 'qcacld-3.0/*' 'fw-api/*'
+```
+
+then use the kiwi member alongside `PEACH` (e.g. `(target_type == TARGET_TYPE_PEACH ||
+target_type == TARGET_TYPE_KIWI)`), or the exact member name the enum provides. Do not
+force `awdl_lmac` to a fixed value: `nezha` commit `fb02447` reverted a forced `awdl_lmac=1`
+after finding **WCN7851 Ch 149 RX lives on LMAC 0**. Keep the discovery logic, drop any
+constant.
+
+### 8.4 Optional
+
+`thisismartinn/qualcomm-airdrop-xiaomi` `patches/nezha/0003-qcacld-3.0-nezha-awdl-bw-he.patch`
+adds an `awdl_bw` parameter (20/40/80/160, default 20, 5 GHz only). Both older patches
+hard-code 20 MHz. Port after the base transfer works, not before.
+
+---
+
+## 9. Build
+
+### 9.1 Toolchain
+
+clang **r510928** (Android 11368308, clang 18.0.0, LLD 18.0.0) — named verbatim in the
+device kernel banner and identical to what the dada port used. Fetch the way
+`build_dada_ko.sh` does:
+
+```
+https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main-kernel-build-2024/clang-r510928.tar.gz
+https://android.googlesource.com/kernel/prebuilts/build-tools/+archive/refs/heads/main/linux-x86.tar.gz
+https://android.googlesource.com/platform/prebuilts/build-tools/+archive/refs/heads/main-kernel-build-2024/linux-x86.tar.gz
+https://android.googlesource.com/platform/prebuilts/build-tools/+archive/refs/heads/main-kernel-build-2024/common/bison.tar.gz
+```
+
+A system `clang 21` will **not** work; CFI and `-mllvm` flags differ.
+
+### 9.2 Layout
+
+```
+$WORK/src/wlan/            <- vendor_qcom_opensource_wlan @ annibale-w-oss
+$WORK/src/kernel-msm/      <- Xiaomi_Kernel_OpenSource @ annibale-w-oss
+$WORK/src/dataipa/         <- external, see 9.4
+$WORK/kbuild-out/          <- O=
+```
+
+Inside `$WORK/src/wlan`:
+
+```bash
+ln -sfn ../qca-wifi-host-cmn qcacld-3.0/cmn
+ln -sfn ../fw-api           qcacld-3.0/api
+```
+
+### 9.3 Kernel output preparation
+
+Reuse `build_dada_ko.sh` steps 3–4 with these substitutions:
+
+```bash
+sed -i 's|^SUBLEVEL = .*|SUBLEVEL = 118|' "$WORK/src/kernel-msm/Makefile"
+
+KBUILD_OUT="$WORK/kbuild-out"
+cp stock-artifacts/annibale/boot_ikconfig.config "$KBUILD_OUT/.config"
+# append, in this order:
+#   arch/arm64/configs/vendor/sun_perf.config
+#   arch/arm64/configs/vendor/annibale_perf.config
+printf '%s\n' '-android15-8-g0908354dac1b-ab16143355-4k' > "$KBUILD_OUT/localversion-android"
+```
+
+then the same hostile-default flips the dada script performs:
+
+```
+CONFIG_LOCALVERSION_AUTO      -> not set
+CONFIG_LOCALVERSION=""        (localversion-android supplies the string)
+CONFIG_MODULE_SIG_ALL         -> not set
+CONFIG_UNUSED_KSYMS_WHITELIST -> ""
+CONFIG_TRIM_UNUSED_KSYMS      -> not set
+```
+
+If `pahole` is unavailable, also set `CONFIG_DEBUG_INFO_BTF_MODULES -> not set`. Module BTF
+is not part of ABI; the only effect is a `.BTF` section delta in the diff, which is
+harmless. Keep `CONFIG_DEBUG_INFO_BTF` for the reference config unless it breaks the build.
+
+Then:
+
+```bash
+make -C "$WORK/src/kernel-msm" O="$KBUILD_OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 LOCALVERSION="" olddefconfig
+make -k -C "$WORK/src/kernel-msm" O="$KBUILD_OUT" -j"$JOBS" ARCH=arm64 LLVM=1 LLVM_IAS=1 LOCALVERSION="" prepare scripts
+cp stock-artifacts/annibale/Module.symvers "$KBUILD_OUT/Module.symvers"
+```
+
+`Module.symvers` from §7 must be copied in **before** the module build, and the module
+build must not regenerate it (`KBUILD_EXTRA_SYMBOLS` is the alternative if you prefer).
+
+> If `extract_vmlinux_symvers` proves unusable, the fallback is to build `net/rfkill/rfkill.ko`
+> in-tree so modpost emits a complete `KOUT/Module.symvers` for vmlinux, then merge the
+> vendor half on top. That is what nezha did. It costs a full kernel compile (25–30 GB,
+> 20–30 min) and they still never closed vmlinux CRC parity (203 mismatches outstanding).
+> Prefer the kallsyms route; `boot_a.img` makes it possible.
+
+### 9.4 dataipa headers
+
+`--dataipa-inc` is required by `gen_ddk_kbuild.py`. The wlan repo does not ship dataipa.
+
+Try in order:
+1. CLO `https://git.codelinaro.org/clo/la/platform/vendor/opensource/dataipa.git`
+   tag `LA.VENDOR.15.4.0.r1-15500-pakala.0` — what the dada port used. Use
+   `drivers/platform/msm/include`.
+2. If headers are missing symbols, `MotorolaMobilityLLC/kernel-msm-techpack-dataipa`
+   tag `MMI-V2VL35.42-60-14` @ `53823cd` plus the shim in
+   `thisismartinn/qualcomm-airdrop-xiaomi` `scripts/build/nezha-compat/`
+   (`ipa_wdi_outstanding.h.inc` supplies `ipa_wdi_get_outstanding_buffers` and
+   `struct ipa_wdi_outstanding_buffs`, which the Motorola headers lack).
+
+Annibale's stock `ipam.ko` is on hand, so the shim's struct layout can be verified rather
+than guessed: dump `ipa3_get_outstanding_buffers_wdi3` and confirm the write pattern.
+
+### 9.5 Module build
+
+```bash
+python3 scripts/build/gen_ddk_kbuild.py \
+  --qcacld-dir   "$WORK/src/wlan/qcacld-3.0" \
+  --kernel-src   "$WORK/src/kernel-msm" \
+  --kernel-out   "$KBUILD_OUT" \
+  --wlan-platform-inc "$WORK/src/wlan/platform/inc" \
+  --dataipa-inc  "$DATAIPA_INC" \
+  --kernelversion 6.6.118 \
+  --target  sun \
+  --variant gki \
+  --chipset kiwi-v2 \
+  --disable-panic-on-bug
+```
+
+`--target sun --variant gki --chipset kiwi-v2` resolves to
+`qcacld-3.0/configs/sun_gki_kiwi-v2_defconfig`, which exists.
+
+`gen_ddk_kbuild.py`'s hardcoded overrides (from the dada port) — keep them and **verify each
+against §6 rather than trusting them**:
+
+```
+CONFIG_NL80211_TESTMODE       = y   (decides struct cfg80211_ops size; must yield 1032)
+CONFIG_CNSS2_SSR_DRIVER_DUMP  = y
+CONFIG_CNSS_HW_SECURE_DISABLE = y
+CONFIG_CNSS_HW_SECURE_SMEM    = y
+CONFIG_CNSS2_SMMU_DB_SUPPORT  = y
+CONFIG_CNSS2_QMI              = y
+CONFIG_PANIC_ON_BUG           = n
+CONFIG_WLAN_WARN_ON_ASSERT    = n
+```
+
+**CFI is mandatory**: `CONFIG_CFI_CLANG=y` on the device. The module must carry kcfi
+preambles or it will not load. Do not add `-fno-sanitize=kcfi`. The stock module reports
+`cfi_undefined: []`, which is the expected shape for a correct CFI build.
+
+Then:
+
+```bash
+make -C "$WORK/src/kernel-msm" O="$KBUILD_OUT" M="$WORK/src/wlan/qcacld-3.0" \
+  ARCH=arm64 LLVM=1 LLVM_IAS=1 LOCALVERSION="" KBUILD_MODPOST_WARN=0 -j"$JOBS" modules
+llvm-strip --strip-debug -o out/qca_cld3_kiwi_v2-awdl.ko \
+  "$WORK/src/wlan/qcacld-3.0/qca_cld3_kiwi_v2.ko"
+```
+
+Build **twice**: an unpatched `-baseline.ko` first, then the patched `-awdl.ko`. The baseline
+is the control — if it does not pass the ABI gate, the patch is not the problem.
+
+### 9.6 Verification
+
+```bash
+python3 scripts/build/verify_ko_abi.py out/qca_cld3_kiwi_v2-awdl.ko \
+  --stock-json stock-artifacts/annibale/stock_ko_abi.json \
+  --symvers    stock-artifacts/annibale/Module.symvers \
+  --expected-vermagic "6.6.118-android15-8-g0908354dac1b-ab16143355-4k SMP preempt mod_unload modversions aarch64" \
+  --ignore-missing-stock "<fill in from §7.3>" \
+  --out out/awdl_abi_report.json
+```
+
+All thirteen checks must be `true`:
+
+```
+vermagic_match  vermagic_flags_match  name_match
+this_module_size_match  this_module_name_offset_match
+zero_unknown_symbols  zero_symvers_crc_mismatches  zero_stock_crc_mismatches
+zero_cfi_external_symbols
+cfg80211_ops_size_match  wlan_drv_ops_sizes_match  pld_pcie_ops_size_match
+zero_missing_stock_symbols
+```
+
+Expected built values: `name = qca_cld3_kiwi_v2`, `this_module_size = 1536`,
+`name_offset = 24`, `symbol_sizes = {1032, [144,704], 168}`.
+
+### 9.7 Hardcoded `peach` / `dada` values that must be retargeted
+
+The shared tooling was written for `dada` and will fail in confusing ways if these are not
+changed. Complete list as of this handoff:
+
+| File | Line | Current | Needed |
+|---|---|---|---|
+| `scripts/build/verify_ko_abi.py` | **175** | `built["name"] == "qca_cld3_peach_v2"` | `"qca_cld3_kiwi_v2"`, or add `--expected-name` |
+| `scripts/build/gen_ddk_kbuild.py` | 168 | `--chipset` default `peach-v2` | pass `--chipset kiwi-v2` (or change default) |
+| `scripts/build/gen_ddk_kbuild.py` | 2, 121 | docstring / generated header text | cosmetic |
+| `scripts/build/package_magisk_module.sh` | 10, 30, 45, 49 | `qca_cld3_peach_v2-awdl.ko` | `qca_cld3_kiwi_v2-awdl.ko` |
+| `build_dada_ko.sh` | 144 | `qcacld-3.0/qca_cld3_peach_v2.ko` | `qca_cld3_kiwi_v2.ko` (name comes from the wlan tree's MODNAME) |
+
+`gen_ddk_kbuild.py` defaults for `--target` (`sun`) and `--variant` (`gki`) are already
+correct for this device.
+
+**Failure mode if line 175 is missed:** `name_match: false` in an otherwise-green report.
+This was observed empirically during this handoff — the stock `.ko` compared against itself
+returns `name_match: false` purely because of that hardcode. Do not chase it as an ABI fault.
+
+Also note the module filename changes: everything that reads or stages
+`qca_cld3_peach_v2-awdl.ko` must be updated, and the runtime sysfs path becomes
+`/sys/module/qca_cld3_kiwi_v2/parameters/awdl_*`.
+
+---
+
+## 10. Delivery model — read this before writing any module logic
+
+The device has **temp root and a locked bootloader**. That eliminates the entire
+boot-service half of the `dada` module design.
+
+| `dada` module feature | Decision for `annibale` |
+|---|---|
+| `service.sh` boot hook | **drop** — no boot-time root exists |
+| `LOAD_AT_BOOT` / `AUTO_START` | **drop** |
+| boot-loop guard, `.load_pending` marker | **drop** — reboot *is* the rollback |
+| Magisk/KernelSU zip installer hooks | optional; ship a plain root bundle + APK |
+| `sepolicy.rule` via module installer | apply at runtime or avoid |
+| `airdropctl load` after gaining root | **the only entry point** |
+
+Verified enablers: `cat /proc/sys/kernel/modules_disabled` = `0`, and `/system/bin/insmod`,
+`/system/bin/rmmod`, `/system/bin/dmesg` all exist.
+
+Reversal is always a reboot. Nothing may be written to `/vendor`, `/vendor_dlkm`,
+`/boot`, or `/system`. Play Integrity reads boot state and key attestation; loading a module
+changes neither, so `verifiedbootstate` stays `green` and `flash.locked` stays `1`.
+`/proc/sys/kernel/tainted` will change and is not read by PI.
+
+Root is per-boot-session. Confirm that `su` survives killing the exploit/Terminal process
+before designing anything that keeps `owly receive` alive for hours; if root turns out to be
+one-shot, the receiver must be parented to a long-lived process and the design changes (the
+AirDrop feasibility itself does not).
+
+---
+
+## 11. Runtime landmines
+
+### 11.1 `MODULE_SIG_PROTECT=y`
+
+`CONFIG_MODULE_SIG_PROTECT` restricts unsigned modules to symbols exported by other
+*unsigned* modules plus the unprotected stable-KMI list. It is **not** a blocker here:
+
+| Device | `MODULE_SIG_PROTECT` | Unsigned out-of-tree module loads |
+|---|---|---|
+| POCO F8 Pro (`annibale`) | `y` | expected yes (see below) |
+| Xiaomi 15 (`dada`) | `y` | **yes — shipped and working** |
+| Razr 60 Ultra | not set | yes — shipped and working |
+
+Both stock `cfg80211.ko` and the stock wlan `.ko` are **unsigned** (§1, §4), so
+`cfg80211.ko` counts as a vendor module and its exports are available to us. The Xiaomi 15
+port already loaded an unsigned DDK-built module on a `PROTECT=y` kernel.
+
+Failure mode if a protected symbol is touched — graceful, no panic:
+
+```
+qca_cld3_kiwi_v2: Protected symbol: <name> (err -13)
+```
+
+If this appears, the symbol is outside the unprotected list. Options: avoid it, or route
+through a vendor-exported helper. Do not attempt to sign with the OEM key.
+
+### 11.2 Monitor path version
+
+Both `dp_rx_mon_process_1_0` and `dp_rx_mon_process_2_0` are compiled into the stock
+`.ko`, as are `dp_mon_filter_reset_mon_mode_1_0` and
+`dp_mon_filter_reset_rx_mon_mode_2_0`. Which one runs is a DP-handle decision at runtime,
+not a link-time one. Expect to instrument.
+
+### 11.3 `rx_pkt_tlv_size` precondition
+
+`dp_mon_awdl_preserve_sta_offsets()` opens with:
+
+```c
+if (!soc->rx_pkt_tlv_size || soc->rx_pkt_tlv_size != soc->rx_mon_pkt_tlv_size)
+    return QDF_STATUS_E_FAILURE;
+```
+
+This equality held on `peach`. A different chip can differ, and if it does the coexist
+strategy fails silently. Instrument both fields before concluding anything about the patch.
+
+### 11.4 SoftAP
+
+`WCN7851` cannot run SoftAP and the AWDL monitor vdev concurrently. The `dada` preflight
+blocks on active hotspot; keep that check.
+
+### 11.5 Config file location
+
+There is no `/vendor/etc/wifi/WCNSS_qcom_cfg.ini`. It is namespaced per chip:
+
+```
+/vendor/etc/wifi/kiwi_v2/WCNSS_qcom_cfg.ini
+```
+
+Sibling directories `peach`, `peach_v2`, `qca6750`, `wcn7750` also exist. Firmware lives in
+`/vendor/firmware_mnt/image/kiwi/` (both `kiwi` and `peach` are shipped).
+
+---
+
+## 12. Runtime preflight values
+
+| Check | Value |
+|---|---|
+| `ro.product.device` | `annibale` |
+| kernel prefix | `Linux version 6.6.118` |
+| stock `.ko` path | `/vendor_dlkm/lib/modules/qca_cld3_kiwi_v2.ko` |
+| stock `.ko` sha256 | `09624e34971205a162756615e7d632b73ff53eec7209f87160c7471dad9a70fd` |
+| required modules | the ten in §1, checked via `/sys/module/<name>` |
+| module sysfs params | `/sys/module/qca_cld3_kiwi_v2/parameters/awdl_*` |
+| hotspot guard | required |
+
+Do **not** derive the required-module list from `modinfo depends` — `hwid` is built-in and
+has no `.ko`. Check `/sys/module` presence instead, which works for both.
+
+---
+
+## 13. App-side notes
+
+`android-app/` needs no geometry work: `AirDropIsland.kt` drives the HyperOS Super Island
+through `miui.focus.param` v3 and `content://miui.statusbar.notification.public`, and derives
+the camera-ring size from the display cutout. It is device-agnostic apart from naming.
+
+What does need attention:
+
+- The framework is **HyperOS 4 / Android 17**. The island protocol in the app is v3. Verify
+  the protocol version advertised by `SystemUI` on this build before trusting the island;
+  if it has moved, the fallback path is a standard notification.
+- Bundle id stays `com.th0rgal.razrairdrop` (shared with the upstream app). Paths
+  `xiaomi15-airdrop` / `data/adb/xiaomi15-airdrop` should be renamed to
+  `poco-f8-pro-airdrop` consistent with dropping `dada` support.
+- `build_android_app.sh` targets SDK 35 / build-tools 35.0.0. Fine on A17 devices, but
+  `targetSdk` behaviour changes for notifications and nearby-devices permissions.
+
+---
+
+## 14. Open items, with resolution procedure
+
+| # | Item | How to resolve |
+|---|---|---|
+| 1 | Is `NO_RX_PKT_HDR_TLV` defined for the kiwi build? | §8.3(a) — `git grep` a full checkout; decide keep/drop of hunk 1 |
+| 2 | Correct enum member for the kiwi target type | §8.3(b) — `git grep TARGET_TYPE_PEACH/X` |
+| 3 | Which symbols need `--ignore-missing-stock` | §7.3 — the self-validating 569-entry check names them exactly |
+| 4 | dataipa header source | §9.4 — try CLO tag, fall back to Motorola + shim |
+| 5 | `TARGET_TYPE_*` / defconfig symbol drift | compare `sun_gki_kiwi-v2_defconfig` against what `gen_ddk_kbuild.py` resolves and log the delta |
+| 6 | Island protocol version on HyperOS 4 | query the `miui.statusbar.notification.public` provider on device |
+| 7 | Whether root persists for the boot session | kill the exploit process, then `su -c id` |
+| 8 | Which monitor path is live at runtime | read `awdl_status` / instrument `dp_mon_ht2_rx_ring_cfg` as `nezha` did in `fed0fb4` |
+
+---
+
+## 15. Risks, ranked, with abort criteria
+
+1. **Firmware capability (the real go/no-go).** Whether this silicon accepts NDI + monitor
+   vdev concurrency and emits `00:17:f2` Action / `0x0088` QoS-Data frames is not answerable
+   from any symbol survey. Gate: bring up `awdlmon0`, then a peer sync against an iPhone.
+   **Abort** if the firmware rejects vdev creation or drops all AWDL TX.
+2. **Protected-symbol rejection** (§11.1). Surfaces as `err -13` at `insmod`. Diagnosable,
+   not fatal — pick different symbols.
+3. **`rx_pkt_tlv_size` mismatch** (§11.3). Silent; needs instrumentation.
+4. **Panic during driver swap.** Reboots; stock Wi-Fi returns untouched; re-run the exploit.
+   Nothing is ever written to a partition, so this is never unrecoverable.
+5. **Throughput.** No Xiaomi device has ever measured AirDrop throughput in this project.
+   Defaults are tuned for correctness. Do not claim "native speed".
+
+---
+
+## 16. Host constraints that shaped this handoff
+
+The originating machine could not build: largest mount had 25 GB free at 98 % used, nothing
+above 30 GB, 2 GB RAM available of 14 GB, and system clang 21 (wrong). That is why §9 is
+written to be run elsewhere, and why the `boot_a.img` kallsyms route (§7.1) is preferred over
+the reference-kernel build — it removes the largest disk and time cost.
+
+CI pattern worth copying: `thisismartinn/qualcomm-airdrop-xiaomi`
+`.github/workflows/nezha-build.yml` — builds the `.ko`, runs the ABI diff, attaches artefacts
+to a **draft release**, commits no binaries. Adapt for 6.6.118.
+
+---
+
+## 17. Provenance
+
+- Device fields, kernel banner, module facts, `/sys/module` set, file paths: read directly
+  from the device over `adb`/root by the device owner.
+- `boot_a.img` parse, IKCONFIG extraction and cross-check: performed during this handoff;
+  extracted config is byte-identical to the supplied `config.gz`.
+- Struct sizes, modversion count, `cfi_undefined`, signature state: produced by
+  `scripts/build/verify_ko_abi.py::parse_ko` against the stock `qca_cld3_kiwi_v2.ko`.
+- Patch hunk line numbers and guard names: read from
+  `MiCode/vendor_qcom_opensource_wlan` @ `annibale-w-oss`.
+- `MODULE_SIG_PROTECT` semantics: `kernel/module/Kconfig` and `kernel/module/main.c` in
+  `MiCode/Xiaomi_Kernel_OpenSource` @ `annibale-w-oss`.
+- Prior-art behaviour: `Th0rgal/qualcomm-airdrop`, `DarkXonline/qualcomm-airdrop`,
+  `thisismartinn/qualcomm-airdrop-xiaomi` (`docs/NEZHA.md`, `docs/NEZHA-CHECKS.md`).

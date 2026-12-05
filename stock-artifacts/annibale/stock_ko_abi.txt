@@ -1,0 +1,36 @@
+# Stock POCO F8 Pro (annibale, OS4.0.6.0.XPKMIXM.D02, kernel 6.6.118) qca_cld3_kiwi_v2.ko ABI Reference
+file_size=20228728
+sha256=09624e34971205a162756615e7d632b73ff53eec7209f87160c7471dad9a70fd
+
+driver_version=5.2.1.119O
+stock_vermagic=6.6.57-android15-8-4k SMP preempt mod_unload modversions aarch64
+device_vermagic=6.6.118-android15-8-g0908354dac1b-ab16143355-4k SMP preempt mod_unload modversions aarch64
+
+[.comment]
+Android (11368308, +pgo, +bolt, +lto, +mlgo, based on r510928) clang version 18.0.0 (https://android.googlesource.com/toolchain/llvm-project 477610d4d0d988e69dbc3fae4fe86bff3f07f2b5)
+
+[.modinfo]
+parmtype=prealloc_disabled:bool
+parmtype=qdf_log_dump_at_kernel_enable:bool
+parmtype=qdf_log_flush_timer_period:uint
+license=Dual BSD/GPL
+author=Qualcomm Atheros, Inc.
+description=WLAN HOST DEVICE DRIVER
+parmtype=enable_dfs_chan_scan:int
+parmtype=enable_11d:int
+parmtype=country_code:charp
+built_with=DDK
+vermagic=6.6.57-android15-8-4k SMP preempt mod_unload modversions aarch64
+name=qca_cld3_kiwi_v2
+depends=cfg80211,cnss_prealloc,qcom_iommu_util,ipam,sched-walt,qcom_va_minidump,cnss_nl,hwid,cnss_utils,cnss2
+
+[.gnu.linkonce.this_module] size=1536
+name_offset=24
+
+[symbol_sizes]
+{"wlan_hdd_cfg80211_ops": [1032], "wlan_drv_ops": [144, 704], "pld_pcie_ops": [168]}
+
+versions_count=569
+undefined_count=568
+cfi_undefined=[]
+signature_trailer_present=False
