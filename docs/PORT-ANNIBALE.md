@@ -46,6 +46,7 @@ git and must stay that way. Start at §4.2 (hash re-verification), then §7.3 (`
 | Patch strategy | **done** (target file + hunk line numbers verified in tree) |
 | `Module.symvers` assembly | **done** — `569 0 0`, see §18.1 |
 | Kernel module build | **done** — baseline + AWDL, 13/13 ABI checks, see §18.4 |
+| CI reproduction | **done** — module + `owly` + bundle on a stock runner, see §18.10 |
 | Runtime / on-device bring-up | **bundle shipped, not yet run on hardware** — see §18.6 |
 
 Do **not** start from `scripts/build/build_dada_ko.sh`. That script is the Xiaomi 15
@@ -1111,6 +1112,20 @@ The kernel module inside is the `0001`+`0002`+`0003` build
 (`7fff12732c8dbdca3f0670be19bcd0c07331ade324849fd17585fcb87250a920`, 19 510 920 B), ABI gate
 13/13, vermagic `6.6.118-android15-8-g0908354dac1b-ab16143355-4k`.
 
+**These hashes are host-specific.** The module embeds the absolute source paths of the tree it
+was compiled in (`__FILE__` in trace strings), so the same sources, config and compiler produce
+a different `.ko` from a different checkout directory. The two builds in this repository differ
+**only** in `.rodata.str` / `.rodata.str1.1` (+2 205 B path text):
+
+| build host | `.ko` sha256 | size |
+|---|---|---|
+| authoring sandbox, `/workspace/build/src/wlan` | `7fff12732c8dbdca3f0670be19bcd0c07331ade324849fd17585fcb87250a920` | 19 510 920 B |
+| GitHub runner, `.../work/src/wlan-awdl` | `f41b49e105f17ff4169a5d6f63ebe43bca03b81e7d3b22243521ae65de795492` | 19 513 160 B |
+
+Everything that decides whether the module loads — `this_module`, the three `*_ops` struct
+sizes, every modversion CRC, CFI externals, vermagic — is identical, and both pass 13/13.
+Compare builds by their ABI receipt, not by their file hash.
+
 `bin/owly` is not reproducible in the authoring sandbox (rustup and the musl sysroot are fetched
 over HTTPS, which that environment blocks), so it is taken from the upstream dada release:
 
@@ -1148,3 +1163,43 @@ It publishes nothing. Artifacts are per-run. A **draft** release is created only
 
 Only `work/toolchains` is cached; the Xiaomi trees are re-cloned because the pinned commits are
 cheap compared with a multi-GB cache that would go stale silently.
+
+### 18.10 CI receipts
+
+The pipeline is green end to end on a stock `ubuntu-latest` runner
+(`Kernel module (annibale)`, run `47609013588`, dispatch/push on the port branch). Steps that had
+to be fixed before it would pass, all of them real bugs in the build path rather than in the port:
+
+1. **`BISON_PKGDATADIR` one level too high.** `+archive/.../common/bison.tar.gz` exports that
+   directory's *contents*, so extracting into `common/` put `m4sugar/` at `common/m4sugar/` and
+   `olddefconfig` died with `bison: .../common/bison/m4sugar/m4sugar.m4: cannot open`. The
+   git-sparse fallback and `build_all.sh` were already correct; only the curl branch was wrong.
+2. **MCA Kconfig shim in the wrong tree.** `drivers/power/supply/mca` goes up *five* levels, so it
+   resolves to `$WORK_DIR/vendor`, not `$WORK_DIR/src/vendor`. A tree that already had the
+   sibling `vendor/` directory resolves by accident, which is why the sandbox build never hit it.
+   Now follows the link with `readlink -m`.
+3. **`-Werror` in the vendored libbpf.** `tools/lib/bpf/Makefile` pins `override CFLAGS += -Werror`,
+   unreachable from the command line, and `prepare` builds `resolve_btfids` against it. Dropped:
+   it is a host-side BTF helper, and `llvm-strip` removes BTF from the module anyway.
+4. **Transient gitiles 503s.** The four `+archive` fetches now use `--retry-all-errors`.
+5. **Toolchain cache never saved.** `actions/cache` only saves on success, so every early failure
+   threw away 1.5 GB of clang. Now saved explicitly once the fetch is verifiably complete.
+6. **APK silently missing from the bundle.** `APK_PATH` omitted the `work/` segment, and
+   `package_annibale_bundle.sh` only *warns* about a missing APK, so a green run shipped a
+   12-entry bundle with no companion app. Both the path and a hard assertion in the verification
+   step are fixed.
+
+Result of that run:
+
+| artifact | sha256 | size |
+|---|---|---|
+| `qca_cld3_kiwi_v2-baseline.ko` | `180887047b031adb67c1108738805581d5e17f3f4af77912571d161d6f434f3d` | 19 456 488 B |
+| `qca_cld3_kiwi_v2-awdl.ko` | `f41b49e105f17ff4169a5d6f63ebe43bca03b81e7d3b22243521ae65de795492` | 19 513 160 B |
+| `poco-f8-pro-airdrop-magisk-v2.0.0-OS4.0.6.0-k6.6.118.zip` | `cd57846c896c5289eaabd2daa701727aa306ef098b3699a2166309b4fed129ea` | 13 entries, 73 439 658 B unpacked |
+
+Both variants: `status: PASS`, 13/13. The `.ko` hash reproduced byte-for-byte across two separate
+CI runs, so the runner build is deterministic; only the embedded source path makes it differ from
+a differently-rooted local build (§18.8).
+
+Because `owly` is compiled from source in CI (`scripts/build/build_owly.sh`), this bundle carries
+no external binary provenance, unlike the locally assembled one.
