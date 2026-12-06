@@ -154,12 +154,14 @@ jobs:
           BUILD_OUT: ${{ github.workspace }}/work/out
           KO_PATH: ${{ github.workspace }}/work/out/qca_cld3_kiwi_v2-awdl.ko
           OWLY_PATH: ${{ github.workspace }}/work/out/owly-aarch64-musl
-          APK_PATH: ${{ steps.apk.outcome == 'success' && format('{0}/apk/poco-f8-pro-airdrop.apk', github.workspace) || '' }}
+          APK_PATH: ${{ steps.apk.outcome == 'success' && 'work/apk/poco-f8-pro-airdrop.apk' || '' }}
         run: |
           bash scripts/build/package_annibale_bundle.sh
           ls -lh "$OUT_DIR"
 
       - name: Verify bundle contents
+        env:
+          EXPECT_APK: ${{ steps.apk.outcome == 'success' && '1' || '' }}
         run: |
           zip="$(ls "$OUT_DIR"/poco-f8-pro-airdrop-magisk-*.zip)"
           unzip -l "$zip"
@@ -169,6 +171,10 @@ jobs:
           test -x /tmp/bundle-check/bin/airdropctl
           test -x /tmp/bundle-check/bin/airdropd
           test -x /tmp/bundle-check/META-INF/com/google/android/update-binary
+          if [ -n "${EXPECT_APK:-}" ]; then
+            test -f /tmp/bundle-check/poco-f8-pro-airdrop.apk \
+              || { echo 'ERROR: APK was fetched but is not in the bundle' >&2; exit 1; }
+          fi
           ( cd /tmp/bundle-check && sha256sum -c SHA256SUMS.txt )
           python3 -c "
           import re, sys
