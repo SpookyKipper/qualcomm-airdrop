@@ -82,6 +82,8 @@ jobs:
           cp android-app/app/build/outputs/apk/debug/app-debug.apk dist/razrairdrop-debug.apk
           if [ -f android-app/app/build/outputs/apk/release/app-release.apk ]; then
             cp android-app/app/build/outputs/apk/release/app-release.apk dist/razrairdrop-release.apk
+            # the name scripts/build/package_annibale_bundle.sh picks up as APK_PATH
+            cp android-app/app/build/outputs/apk/release/app-release.apk dist/poco-f8-pro-airdrop.apk
           fi
           cd dist && sha256sum *.apk | tee SHA256SUMS.txt
           {
