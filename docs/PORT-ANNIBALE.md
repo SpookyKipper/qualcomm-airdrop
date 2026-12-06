@@ -1246,14 +1246,14 @@ Two things the runbook deliberately does that are worth restating:
 
 ### 18.12 Current artifact (pinned `owly`, 14 entries)
 
-Run `47619642075` on `233b741`, after the `owly` pin, the `awdl-snapshot` addition and the
+Run `47622167935` on `b940608`, after the `owly` pin, the `awdl-snapshot` addition and the
 KernelSU-family installer fix:
 
 | artifact | sha256 | size |
 |---|---|---|
 | `qca_cld3_kiwi_v2-baseline.ko` | `180887047b031adb67c1108738805581d5e17f3f4af77912571d161d6f434f3d` | 19 456 488 B |
 | `qca_cld3_kiwi_v2-awdl.ko` | `f41b49e105f17ff4169a5d6f63ebe43bca03b81e7d3b22243521ae65de795492` | 19 513 160 B |
-| `poco-f8-pro-airdrop-magisk-v2.0.0-OS4.0.6.0-k6.6.118.zip` | `b201bdbb70bbdc51220e7e5a8ff7eaa23143f833e4c4afadb12af6f425fd1587` | 14 entries, 73 443 090 B |
+| `poco-f8-pro-airdrop-magisk-v2.0.0-OS4.0.6.0-k6.6.118.zip` | `052c4545ec693483c2c772f6af93a38009ae151dc3eee8eab0274742cc4b8838` | 14 entries, 73 443 090 B |
 
 Both variants `status: PASS`, 13/13. `bin/owly` inside is `3e6aee05…` (12 942 488 B), built by CI
 from the pinned commit.
@@ -1261,7 +1261,7 @@ from the pinned commit.
 **This is the artifact to ship.** The `.ko` hashes have been stable across every run since
 `47609013588`, and the bundled `owly` (`3e6aee05…`) has not moved either — the pin recorded what
 CI was already building rather than changing it. Only the zip changes when bundle contents change,
-here because `META-INF/update-binary` gained KernelSU-family detection.
+here because the embedded APK is rebuilt per app run.
 
 Verified against the target device (§18.13b): the stock module this was ABI-matched to is the one
 actually installed, `modules_disabled=0`, and a KernelSU-family root (SukiSU Nova) is present.

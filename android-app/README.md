@@ -14,13 +14,20 @@ installing it over the previous APK fails with `INSTALL_FAILED_UPDATE_INCOMPATIB
 module's `customize.sh` has to uninstall the app first, which drops settings and transfer history.
 
 The key lives at `~/.android/debug.keystore` and is cached under
-`android-debug-keystore-v2-<repo>`. The cache previously did nothing: it pointed at the single
-file, which AGP only creates *during* the build, so the post-job save reported
-`Path specified in the action for caching does not exist, hence no cache is being saved` and every
-run generated a new key. CI now caches the `~/.android` directory and creates the key up front.
+`android-debug-keystore-v2-<repo>`. The original cache never worked: it pointed at the single file,
+which AGP only creates *during* the build, so the post-job save reported
+`Path specified in the action for caching does not exist, hence no cache is being saved`.
 
-The job summary prints the signing certificate. **If that fingerprint changes between runs, an
-in-place upgrade will fail** — compare it before shipping two builds in a row.
+Caching the `~/.android` directory and creating the key up front fixed the *saving* — the cache is
+now written and restored, and `keytool -list` confirms the restored store holds `androiddebugkey`.
+**The signer still rotates anyway** (three consecutive runs produced three different certificates),
+so AGP is not signing from that file. Root cause is not yet identified; the next step is to print
+`gradle signingReport`, which reports the actual store path and certificate per variant.
+
+Until that is fixed, treat every CI APK as a fresh identity: it will not install over a previous
+one. Re-flashing the module works because `customize.sh` uninstalls on
+`INSTALL_FAILED_UPDATE_INCOMPATIBLE`, at the cost of app settings and transfer history. The job
+summary prints the signing certificate of each build so drift is at least visible.
 
 ## Local build
 
