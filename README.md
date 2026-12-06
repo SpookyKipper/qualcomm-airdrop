@@ -91,7 +91,7 @@ Inspect the patches directly:
 
 > The prebuilt `qca_cld3_kiwi_v2-awdl.ko` is ABI-matched to `OS4.0.6.0.XPKMIXM` + kernel `6.6.118`. `airdropctl` re-verifies the stock driver SHA-256 before swapping and refuses to load if your ROM differs.
 
-1. Flash `poco-f8-pro-airdrop-magisk-v2.0.1-OS4.0.6.0-k6.6.118.zip` in **SukiSU / KernelSU** (or Magisk) and install the bundled companion APK.
+1. Flash `poco-f8-pro-airdrop-magisk-v2.0.2-OS4.0.6.0-k6.6.118.zip` in **SukiSU / KernelSU** (or Magisk) and install the bundled companion APK.
 2. Gain root (the module installs no boot hooks, so nothing is loaded yet).
 3. Start AirDrop from the app, the **control-center tile**, or the CLI:
 

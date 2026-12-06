@@ -1112,7 +1112,7 @@ the one attached to the newest green `Kernel module (annibale)` run.
 
 | | |
 |---|---|
-| file | `poco-f8-pro-airdrop-magisk-v2.0.1-OS4.0.6.0-k6.6.118.zip` |
+| file | `poco-f8-pro-airdrop-magisk-v2.0.2-OS4.0.6.0-k6.6.118.zip` |
 | size | 20 193 847 B |
 | sha256 | `9166414b27d5fff073b53a421d1cf7e04b7ce9634338c46b47333bf0d54dc94b` |
 | entries | 13 (73 483 098 B uncompressed) |
@@ -1212,7 +1212,7 @@ Result of that run (pre-`owly`-pin, 13-entry bundle):
 |---|---|---|
 | `qca_cld3_kiwi_v2-baseline.ko` | `180887047b031adb67c1108738805581d5e17f3f4af77912571d161d6f434f3d` | 19 456 488 B |
 | `qca_cld3_kiwi_v2-awdl.ko` | `f41b49e105f17ff4169a5d6f63ebe43bca03b81e7d3b22243521ae65de795492` | 19 513 160 B |
-| `poco-f8-pro-airdrop-magisk-v2.0.1-OS4.0.6.0-k6.6.118.zip` | `cd57846c896c5289eaabd2daa701727aa306ef098b3699a2166309b4fed129ea` | 13 entries, 73 439 658 B unpacked |
+| `poco-f8-pro-airdrop-magisk-v2.0.2-OS4.0.6.0-k6.6.118.zip` | `cd57846c896c5289eaabd2daa701727aa306ef098b3699a2166309b4fed129ea` | 13 entries, 73 439 658 B unpacked |
 
 Both variants: `status: PASS`, 13/13. The `.ko` hash reproduced byte-for-byte across two separate
 CI runs, so the runner build is deterministic; only the embedded source path makes it differ from
@@ -1253,7 +1253,7 @@ KernelSU-family installer fix:
 |---|---|---|
 | `qca_cld3_kiwi_v2-baseline.ko` | `180887047b031adb67c1108738805581d5e17f3f4af77912571d161d6f434f3d` | 19 456 488 B |
 | `qca_cld3_kiwi_v2-awdl.ko` | `f41b49e105f17ff4169a5d6f63ebe43bca03b81e7d3b22243521ae65de795492` | 19 513 160 B |
-| `poco-f8-pro-airdrop-magisk-v2.0.1-OS4.0.6.0-k6.6.118.zip` | `052c4545ec693483c2c772f6af93a38009ae151dc3eee8eab0274742cc4b8838` | 14 entries, 73 443 090 B |
+| `poco-f8-pro-airdrop-magisk-v2.0.2-OS4.0.6.0-k6.6.118.zip` | `052c4545ec693483c2c772f6af93a38009ae151dc3eee8eab0274742cc4b8838` | 14 entries, 73 443 090 B |
 
 Both variants `status: PASS`, 13/13. `bin/owly` inside is `3e6aee05…` (12 942 488 B), built by CI
 from the pinned commit.

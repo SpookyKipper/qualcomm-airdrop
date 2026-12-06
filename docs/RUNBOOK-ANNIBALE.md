@@ -63,7 +63,7 @@ falls back to a plain notification and the Super Island path cannot be judged on
 
 ## Step 1 — install
 
-Flash `poco-f8-pro-airdrop-magisk-v2.0.1-OS4.0.6.0-k6.6.118.zip` from the root manager
+Flash `poco-f8-pro-airdrop-magisk-v2.0.2-OS4.0.6.0-k6.6.118.zip` from the root manager
 (Modules → Install from storage). This is the supported path on **SukiSU Nova**, which unpacks the
 zip and runs `customize.sh` itself — it never executes `META-INF/update-binary`. The zip is also
 Magisk-flashable, but the KernelSU layout is what this bundle targets (`/data/adb/ksu/bin` on
@@ -111,8 +111,8 @@ not next to it. So a plain unzip works, and is the path to use when your root is
 solution with no `ksud`/`magisk` and no `/data/adb`:
 
 ```sh
-adb push poco-f8-pro-airdrop-magisk-v2.0.1-OS4.0.6.0-k6.6.118.zip /data/local/tmp/
-su -c 'mkdir -p /data/local/tmp/airdrop && cd /data/local/tmp/airdrop && unzip -o /data/local/tmp/poco-f8-pro-airdrop-magisk-v2.0.1-OS4.0.6.0-k6.6.118.zip'
+adb push poco-f8-pro-airdrop-magisk-v2.0.2-OS4.0.6.0-k6.6.118.zip /data/local/tmp/
+su -c 'mkdir -p /data/local/tmp/airdrop && cd /data/local/tmp/airdrop && unzip -o /data/local/tmp/poco-f8-pro-airdrop-magisk-v2.0.2-OS4.0.6.0-k6.6.118.zip'
 su -c 'chmod 0755 /data/local/tmp/airdrop/bin/*'
 su -c 'sh /data/local/tmp/airdrop/bin/airdropctl preflight'
 ```
@@ -278,6 +278,23 @@ Finally `sh $MOD/bin/airdropctl unload` and confirm stock Wi-Fi is normal again.
 If anything is wedged: **reboot**. Nothing was written to a partition.
 
 ---
+
+## If `airdropctl` hangs instead of printing
+
+Check these two first, they separate the two causes:
+
+```sh
+su -c 'head -5 /data/adb/modules/poco-f8-pro-airdrop/module.prop'                      # works?
+su -c 'timeout 3 cat /sys/module/qca_cld3_kiwi_v2/parameters/awdl_status; echo rc=$?'   # works?
+```
+
+- **Both answer, but `airdropctl` never returns** — the CLI file itself is damaged, not the
+  driver. On 2.0.1 this was a real bug: the `/data/adb/ksu/bin/airdropctl` shim was written
+  through a symlink left by 2.0.0, which replaced `bin/airdropctl` with the shim so it exec'd
+  itself in a loop. Fixed in **2.0.2**, whose installer also repairs the live copy. Reflash 2.0.2.
+- **`rc=124` on the `awdl_status` read** — the driver is wedged in a firmware/monitor teardown.
+  Reboot: nothing is written to `/boot`, `/vendor` or `/system`, so a reboot always restores the
+  stock driver. Then `airdropctl load` again and send the `dmesg` tail.
 
 ## What to send back
 
