@@ -50,6 +50,13 @@ set_perm "$MODPATH/bin/airdropd" 0 0 0755
 set_perm "$MODPATH/bin/region_check.sh" 0 0 0755
 set_perm "$MODPATH/bin/awdl-snapshot" 0 0 0755
 
+LIVE_CTL="/data/adb/modules/poco-f8-pro-airdrop/bin/airdropctl"
+if [ -f "$LIVE_CTL" ] && ! cmp -s "$MODPATH/bin/airdropctl" "$LIVE_CTL"; then
+  cp -f "$MODPATH/bin/airdropctl" "$LIVE_CTL"
+  chmod 0755 "$LIVE_CTL"
+  ui_print "- Repaired the live airdropctl (an earlier installer had overwritten it)"
+fi
+
 SHIM_DIR=""
 if [ -d /data/adb/ksu/bin ]; then
   SHIM_DIR="/data/adb/ksu/bin"
@@ -57,11 +64,17 @@ elif [ -d /data/adb/ap/bin ]; then
   SHIM_DIR="/data/adb/ap/bin"
 fi
 if [ -n "$SHIM_DIR" ]; then
+  # 2.0.0 installed this path as a symlink into the module tree. Writing through it
+  # would overwrite bin/airdropctl with this shim and leave it exec'ing itself.
+  rm -f "$SHIM_DIR/airdropctl"
   cat > "$SHIM_DIR/airdropctl" <<'EOF'
 #!/system/bin/sh
+me="$(readlink -f "$0" 2>/dev/null || echo "$0")"
 for c in /data/adb/modules/poco-f8-pro-airdrop/bin/airdropctl \
          /data/adb/modules_update/poco-f8-pro-airdrop/bin/airdropctl; do
-  [ -x "$c" ] && exec "$c" "$@"
+  [ -x "$c" ] || continue
+  [ "$(readlink -f "$c" 2>/dev/null || echo "$c")" = "$me" ] && continue
+  exec "$c" "$@"
 done
 echo "airdropctl: module not found (reboot, or reinstall the module)" >&2
 exit 127
@@ -72,9 +85,12 @@ else
   mkdir -p "$MODPATH/system/bin"
   cat > "$MODPATH/system/bin/airdropctl" <<'EOF'
 #!/system/bin/sh
+me="$(readlink -f "$0" 2>/dev/null || echo "$0")"
 for c in /data/adb/modules/poco-f8-pro-airdrop/bin/airdropctl \
          /data/adb/modules_update/poco-f8-pro-airdrop/bin/airdropctl; do
-  [ -x "$c" ] && exec "$c" "$@"
+  [ -x "$c" ] || continue
+  [ "$(readlink -f "$c" 2>/dev/null || echo "$c")" = "$me" ] && continue
+  exec "$c" "$@"
 done
 echo "airdropctl: module not found (reboot, or reinstall the module)" >&2
 exit 127
