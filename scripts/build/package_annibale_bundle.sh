@@ -45,7 +45,8 @@ chmod 0755 \
   "$STAGE_DIR/bin/owly" \
   "$STAGE_DIR/bin/airdropctl" \
   "$STAGE_DIR/bin/airdropd" \
-  "$STAGE_DIR/bin/region_check.sh"
+  "$STAGE_DIR/bin/region_check.sh" \
+  "$STAGE_DIR/bin/awdl-snapshot"
 chmod 0644 \
   "$STAGE_DIR/META-INF/com/google/android/updater-script" \
   "$STAGE_DIR/module.prop" \
@@ -54,7 +55,8 @@ chmod 0644 \
 
 (
   cd "$STAGE_DIR"
-  sha256sum qca_cld3_kiwi_v2-awdl.ko bin/owly bin/airdropctl bin/airdropd bin/region_check.sh sepolicy.rule > SHA256SUMS.txt
+  sha256sum qca_cld3_kiwi_v2-awdl.ko bin/owly bin/airdropctl bin/airdropd \
+    bin/region_check.sh bin/awdl-snapshot sepolicy.rule > SHA256SUMS.txt
   if [ -f poco-f8-pro-airdrop.apk ]; then
     sha256sum poco-f8-pro-airdrop.apk >> SHA256SUMS.txt
   fi
