@@ -31,7 +31,7 @@ if [ "$(sha256sum "$STOCK_KO" | cut -d' ' -f1)" != "$STOCK_KO_SHA256" ]; then
 fi
 ui_print "- Stock Wi-Fi driver matches OS4.0.6.0 (ABI-verified)"
 
-for f in qca_cld3_kiwi_v2-awdl.ko bin/owly bin/airdropctl bin/airdropd SHA256SUMS.txt; do
+for f in qca_cld3_kiwi_v2-awdl.ko bin/owly bin/airdropctl bin/airdropd bin/region_check.sh SHA256SUMS.txt; do
   [ -f "$MODPATH/$f" ] || abort "! Missing $f in module zip"
 done
 
@@ -47,6 +47,7 @@ set_perm "$MODPATH/uninstall.sh" 0 0 0755
 set_perm "$MODPATH/bin/owly" 0 0 0755
 set_perm "$MODPATH/bin/airdropctl" 0 0 0755
 set_perm "$MODPATH/bin/airdropd" 0 0 0755
+set_perm "$MODPATH/bin/region_check.sh" 0 0 0755
 
 TARGET_CTL="/data/adb/modules/poco-f8-pro-airdrop/bin/airdropctl"
 if [ -d /data/adb/ksu/bin ]; then
