@@ -58,16 +58,32 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
-      # release is signed with the debug keystore, so keep that key stable between runs
-      # or every build produces a different signer and upgrades fail with
-      # UPDATE_INCOMPATIBLE (the module uninstalls first, losing app settings/history).
+      # Release is signed with AGP's "debug" signing config, so the keystore has to be the
+      # same on every run or each build gets a different signer and installing over the
+      # previous one fails with INSTALL_FAILED_UPDATE_INCOMPATIBLE.
+      #
+      # Caching the single file did not work: AGP creates it during the build, so at the
+      # post-job save the path did not exist yet and the action logged "Path(s) specified
+      # in the action for caching do(es) not exist, hence no cache is being saved" - every
+      # run generated a fresh key. Cache the directory and create the key up front, so the
+      # first run has something to save and later runs reuse it.
       - name: Restore debug keystore
         uses: actions/cache@v4
         with:
-          path: ~/.android/debug.keystore
-          key: android-debug-keystore-${{ github.repository }}
-          restore-keys: |
-            android-debug-keystore-
+          path: ~/.android
+          key: android-debug-keystore-v2-${{ github.repository }}
+
+      - name: Ensure debug keystore
+        run: |
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            mkdir -p "$HOME/.android"
+            keytool -genkeypair -v \
+              -keystore "$HOME/.android/debug.keystore" \
+              -storepass android -keypass android \
+              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "C=US, O=Android, CN=Android Debug"
+          fi
+          keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android | tail -n 3
 
       - name: Build
         working-directory: android-app
@@ -102,7 +118,18 @@ jobs:
         run: |
           BT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0"
           "$BT/aapt2" dump badging dist/razrairdrop-release.apk | head -5
-          "$BT/apksigner" verify --print-certs dist/razrairdrop-release.apk | head -5
+          "$BT/apksigner" verify --print-certs dist/razrairdrop-release.apk | head -5 | tee /tmp/certs.txt
+          {
+            echo
+            echo '### Signing certificate'
+            echo
+            echo 'This must stay identical between runs, or an APK cannot be installed over'
+            echo 'the previous build (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`).'
+            echo
+            echo '```'
+            grep -E 'certificate (DN|SHA-256)' /tmp/certs.txt || echo 'could not read certs'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APKs
         uses: actions/upload-artifact@v4
