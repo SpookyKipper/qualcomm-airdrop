@@ -47,7 +47,7 @@ git and must stay that way. Start at §4.2 (hash re-verification), then §7.3 (`
 | `Module.symvers` assembly | **done** — `569 0 0`, see §18.1 |
 | Kernel module build | **done** — baseline + AWDL, 13/13 ABI checks, see §18.4 |
 | CI reproduction | **done** — module + `owly` + bundle on a stock runner, see §18.10 |
-| Runtime / on-device bring-up | **Gates A + B pass on hardware**; transfer not yet validated — §18.14 |
+| Runtime / on-device bring-up | **works on hardware** — iPad→phone AirDrop transfer verified, §18.15 |
 
 Do **not** start from `scripts/build/build_dada_ko.sh`. That script is the Xiaomi 15
 (`dada` / `peach_v2`) port. `annibale` is `kiwi_v2`. Write a sibling script per §9.
@@ -1405,3 +1405,49 @@ Two details worth recording so they are not later mistaken for faults:
 **Still unproven: an actual transfer (Gate D).** Gates A and B were blocking questions; Gate D is
 the one that decides whether the thing is useful, and it also exercises the monitor RX path that
 §11.3 (`rx_pkt_tlv_size`) can break silently.
+
+### 18.15 On-device result: Gate D passes — a real AirDrop transfer (2026-12-06)
+
+Same session as §18.14. After the module was made visible at the canonical path
+(`/data/adb/modules/poco-f8-pro-airdrop`), receiving was armed and an **iPad (`Kipper iPad`,
+`72:31:04:21:af:72`, AirDrop "Everyone") sent a real file to the phone**:
+
+```
+$ airdropctl up ask
+  ... "receive_running":true,"daemon_running":true,"discoverable":true,"mode":"ask"
+
+$ airdropctl browse 30
+  "trying AWDL peer 72:31:04:21:af:72"
+  "940c9143647d   \"Kipper iPad\" ([fe80::7031:4ff:fe21:af72%40]:8770)"
+
+$ airdropctl accept
+  {"ok":true,"answer":"y"}
+
+$ ls -l /sdcard/Download/AirDrop/
+  -rw-rw---- 1 u0_a315 media_rw 356333 2026-12-06 15:59 IMG_1807.PNG
+  bf01d8a86355e8fa74c50e080717bdae7817efd99a97ad095e4cb0901a6fa25e  IMG_1807.PNG
+```
+
+Content verified by the operator as correct. AWDL counters over the session:
+`tx_acc=4430 tx_sub=4430 tx_cmp=4429 tx_drop=0 tx_pend=1 rx_flt=1/1(1)`.
+
+Why this settles more than "a file arrived":
+
+- **`awdl_tx_stats` stays at zero drops** across ~4400 transmitted frames, so the `00:17:f2`
+  action-frame bypass and `0x0088` QoS-data path are both being driven cleanly by this firmware.
+- **The peer was reached over `awdl0`** — the mDNS/`owly` peer line resolves to
+  `[fe80::7031:4ff:fe21:af72%40]:8770`, where interface index `40` is `awdl0` from §18.14. Discovery,
+  the TAP, and the port-8770 handling are all working on this device.
+- **§11.3 (`rx_pkt_tlv_size`) is cleared.** That was the one risk flagged as *silent*: the data
+  arrives through the monitor path (`awdlmon0` → `owly standalone` → `awdl0` TAP), so an
+  `rx_pkt_tlv_size` / `rx_mon_pkt_tlv_size` mismatch would have produced captured frames that never
+  reassemble into a usable packet. The file arrived intact, so the size assumption holds for this
+  build.
+
+**Status: the port works on hardware.** Gates A, B and D pass; Gate C is demonstrated by the
+counters. Gate E (teardown, 10-cycle repeat, stock rollback) and any throughput measurement are the
+remaining items — see `docs/RUNBOOK-ANNIBALE.md`.
+
+Not yet exercised on-device: the HyperOS Super Island card for a real transfer (§18.13 confirmed the
+protocol setting exists; the transfer above was driven from the CLI), and the app's own Start/Accept
+UI.
