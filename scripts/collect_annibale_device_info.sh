@@ -76,7 +76,14 @@ STOCK_KO=/vendor_dlkm/lib/modules/qca_cld3_kiwi_v2.ko
   fi
 } > "$OUT/stock_ko_sha256.txt" 2>&1
 modinfo "$STOCK_KO" > "$OUT/stock_ko_modinfo.txt" 2>&1
-dmesg | grep -iE 'wlan|cnss|qca_cld|hdd|kiwi|icnss|wcn|module' | tail -n 1500 > "$OUT/dmesg_wlan.txt" 2>&1
+# The first lines of the ring are the boot sequence that actually identifies the firmware;
+# after a few hours of uptime the tail is nothing but wake-on-WLAN chatter, which is what the
+# first real capture returned. Keep both, and filter the noise out of the recent window.
+dmesg | head -n 3000 > "$OUT/dmesg_boot.txt" 2>&1
+dmesg \
+  | grep -iE 'wlan|cnss|qca_cld|hdd|kiwi|icnss|wcn|module' \
+  | grep -vE 'pmo_core_enable_wow_in_fw|wake_event_packet|Host wakeup indication|WLAN triggered wakeup' \
+  | tail -n 1500 > "$OUT/dmesg_wlan.txt" 2>&1
 
 echo "[3/7] Wi-Fi driver and dependency modules (.ko)"
 for d in /vendor_dlkm/lib/modules /vendor/lib/modules /system_dlkm/lib/modules /odm/lib/modules; do
@@ -119,7 +126,10 @@ if [ -f /vendor_dlkm/lib/modules/qca_cld3_kiwi_v2.ko ]; then
 fi
 {
   echo "== target type / hal"
-  cat /sys/module/qca_cld3_kiwi_v2/parameters/* 2>/dev/null | head -n 50
+  for f in /sys/module/qca_cld3_kiwi_v2/parameters/*; do
+    [ -e "$f" ] || continue
+    echo "$(basename "$f")=$(cat "$f" 2>/dev/null)"
+  done
   echo "== dp monitor hints"
   dmesg | grep -iE 'dp_mon|dp_rx_mon|rx_pkt_tlv|mon_pkt_tlv|restitch' | tail -n 200
 } > "$OUT/awdl/runtime_monitor_hints.txt" 2>&1
