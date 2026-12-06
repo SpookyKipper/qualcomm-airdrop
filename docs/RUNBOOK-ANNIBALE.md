@@ -39,12 +39,25 @@ adb shell su -c "sh /data/local/tmp/collect_annibale_device_info.sh"
 adb pull /sdcard/annibale_collect.tar.gz
 ```
 
+The script **refuses to run as `shell`**: without root, `dmesg`, `/data/adb` and
+`/vendor_dlkm/lib/modules/*.ko` are unreadable and every section comes out empty, which looks like
+a device answer when it is really a permission problem. Verify it worked before trusting it:
+
+```sh
+tar -xzOf annibale_collect.tar.gz annibale_collect/stock_ko_sha256.txt
+# must print a sha256 line, NOT "UNREADABLE"
+```
+
+That hash must equal `09624e34971205a162756615e7d632b73ff53eec7209f87160c7471dad9a70fd`, the stock
+driver the `.ko` was ABI-verified against. If it differs, stop: the vendor partition is not the
+build this port was measured on and the module would not match.
+
 This answers the questions that make a later failure diagnosable instead of mysterious: the
 HyperOS 4 island protocol setting the app reads (`Settings.System notification_focus_protocol`),
-whether `su` survives a killed parent, the region/`hwc` values, the stock driver hash, and the
-resident module set. Read `island/island_protocol.txt` first — if
-`notification_focus_protocol` is absent or `0`, the app will fall back to a plain notification and
-the Super Island path cannot be judged on this ROM.
+whether `su` survives a killed parent, the region/`hwc` values, and the resident module set.
+
+Read `island/island_protocol.txt` first. If `notification_focus_protocol` is absent or `0`, the app
+falls back to a plain notification and the Super Island path cannot be judged on this ROM.
 
 ---
 
@@ -64,6 +77,24 @@ Expected: `Preflight OK: device, kernel, stock driver checksum and dependencies 
 `preflight` checks the codename, the kernel version, the stock `.ko` SHA-256, the ten resident
 dependencies and the hotspot guard. A failure here means an artifact mismatch, not a driver
 problem — stop and re-read the message.
+
+### If your root manager has no module support
+
+The bundle does not need to be *installed* to work — `airdropctl` resolves the module directory
+from its own path and falls back to `/data/adb/modules/poco-f8-pro-airdrop` only when the tree is
+not next to it. So a plain unzip works, and is the path to use when your root is a memory-only
+solution with no `ksud`/`magisk` and no `/data/adb`:
+
+```sh
+adb push poco-f8-pro-airdrop-magisk-v2.0.0-OS4.0.6.0-k6.6.118.zip /data/local/tmp/
+su -c 'mkdir -p /data/local/tmp/airdrop && cd /data/local/tmp/airdrop && unzip -o /data/local/tmp/poco-f8-pro-airdrop-magisk-v2.0.0-OS4.0.6.0-k6.6.118.zip'
+su -c 'chmod 0755 /data/local/tmp/airdrop/bin/*'
+su -c 'sh /data/local/tmp/airdrop/bin/airdropctl preflight'
+```
+
+Then use `MOD=/data/local/tmp/airdrop` for the rest of this document. Configuration lands in
+`/data/poco-f8-pro-airdrop` when `/data/adb` is missing, and run state in `/data/local/tmp/awdl`.
+Nothing here is persistent: reboot removes it.
 
 Optional but useful for the record:
 

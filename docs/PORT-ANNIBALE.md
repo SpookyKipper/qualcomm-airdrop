@@ -1037,10 +1037,18 @@ flag off there.
 
 The OSS tree has no such gate (no reference to `get_hw_country_version` anywhere — which is
 also why the symbol sits in the "stock imports, we do not" list). `patches/annibale/0003` closes
-the gap by setting `enable_edca_params = false` unconditionally. It is a no-op when
-`gEnableEdcaParams` is 0 (the `CFG_INI_BOOL` default) and restores stock behaviour when the
-`kiwi_v2/WCNSS_qcom_cfg.ini` enables it. `bin/region_check.sh` in the bundle snapshots the
-device's value and the resulting dmesg lines if this ever needs re-checking on a new ROM.
+the gap by setting `enable_edca_params = false` unconditionally.
+
+**This is load-bearing on `annibale`, not a no-op.** The device's own
+`/vendor/etc/wifi/kiwi_v2/WCNSS_qcom_cfg.ini:221` ships `gEnableEdcaParams=1` (comment: "Enable
+edca parameter for CN"), so without `0003` the OSS build would raise the aggressive EDCA cwmin
+values to 2 that stock forces back to the defaults on this `GL`/`HK` build. With `0003` the module
+reproduces stock exactly. `bin/region_check.sh` in the bundle snapshots the live value and the
+resulting dmesg lines if this ever needs re-checking on a new ROM.
+
+Related, and useful for later tuning: the same ini sets
+`gActionOUIDisableAggressiveEDCA=ac853d 00 01 0017f2 07 06010103010000 fe 01`, i.e. the driver
+already disables aggressive EDCA for Apple's `00:17:f2` action frames independently of the above.
 
 ### 18.5 ABI receipts
 
@@ -1253,3 +1261,57 @@ from the pinned commit.
 unchanged from run `47609013588`, and the bundled `owly` hash is unchanged too — so the pin
 confirmed what CI was already building rather than changing it. That is the point: the same bytes
 are now reproducible from a recorded revision instead of from "whatever `main` was that morning".
+
+### 18.13 Device baseline (first capture)
+
+From `scripts/collect_annibale_device_info.sh` on the target device. The capture was taken by a
+`shell` process rather than root, so `dmesg`, `tainted`, `modinfo` and the stock `.ko` hash came
+back empty — the collector now refuses to run unprivileged rather than emit a misleading archive.
+
+**Identity matches the build, exactly.** `uname -a` and `/proc/version` report
+`6.6.118-android15-8-g0908354dac1b-ab16143355-4k` with `clang r510928` and the same link timestamp
+as `stock-artifacts/annibale/kernel_banner.txt`, and `/proc/config.gz` is **byte-identical** to
+`stock-artifacts/annibale/boot_ikconfig.config`
+(`9aa0063c296300a886fe13c23b95030212c61587d790424151f1baaa9aa5de9d`). The port was built against
+this ROM. Also confirmed: `ro.product.device=annibale`, `ro.product.model=2510DPC44G`,
+`annibale_global`, `OS4.0.6.0.XPKMIXM`, SDK 37, `ro.boot.slot_suffix=_b`,
+`ro.boot.verifiedbootstate=green`, `ro.boot.flash.locked=1`, `ro.debuggable=0`, SELinux
+`Enforcing`.
+
+**Super Island is available.** `notification_focus_protocol=3` is present in
+`settings list system`, and SystemUI exposes the
+`miui.statusbar.notification.public` provider
+(`com.android.systemui/.statusbar.notification.NotificationProviderPublic`). The app reads that
+same key via `Settings.System.getInt(..., "notification_focus_protocol", 0)`, so the island path
+is applicable on HyperOS 4 / Android 17 rather than falling back to a plain notification. Note
+`settings get system notification_focus_protocol` fails with a `cmd: Failure calling service
+settings` transaction error while `settings list system` succeeds — the collector uses `list`, and
+so does anything else that needs this value.
+
+**All dependencies are resident**, in `(O)` out-of-tree form, including the exporters behind the
+two backfilled `hwid` symbols: `hwid 20480 15 qca_cld3_kiwi_v2,…`, `qcom_iommu_util 86016 9
+qca_cld3_kiwi_v2,…`, `qcom_va_minidump 24576 6 qca_cld3_kiwi_v2,…`, `sched_walt 618496 13
+qca_cld3_kiwi_v2,…`, plus `cfg80211` (shared with `mac80211`), `cnss2`, `cnss_nl`,
+`cnss_prealloc`, `cnss_utils`, `ipam`. The stock driver's own list is
+`qca_cld3_kiwi_v2 12705792 0 - Live (O)`. So the preflight's module set is correct as written.
+
+**Root survives reparenting**: `su -c id` succeeds from a detached `setsid` sub-shell, so
+`airdropd` can be left running after the control shell exits. No `ksud`/`magisk` version was
+reported and `/data/adb` was not listable, so the installer path may need the manual unzip
+documented in `docs/RUNBOOK-ANNIBALE.md`.
+
+**Two things this capture could not settle**, both deliberate follow-ups:
+
+1. **Stock `.ko` hash.** `ro.vendor.build.fingerprint` reads
+   `OS4.0.3.1.XPKMI` while the system is `OS4.0.6.0.XPKMIXM`, so whether
+   `/vendor_dlkm/lib/modules/qca_cld3_kiwi_v2.ko` is still the `09624e34…` build the ABI gate was
+   measured against is unproven. This is the one number to capture next; `preflight` enforces it
+   and will refuse to load on a mismatch, which is the safe failure.
+2. **`rx_pkt_tlv_size` (§11.3).** `/sys/module/qca_cld3_kiwi_v2/parameters/*` and `dmesg` came
+   back empty from the `shell` context. It needs a root capture while `awdlmon0` is up.
+
+**Ini values worth knowing for later tuning** (from `kiwi_v2/WCNSS_qcom_cfg.ini`):
+`gEnableEdcaParams=1` (§18.4b), `gChannelBondingMode5GHz=1`, `gEnable2x2=1`, `gVhtRxMCS=2`,
+`gVhtTxMCS=2`, `gActionOUIDisableAggressiveEDCA` listing Apple's `0017f2` OUI. The vendor tree
+also carries `peach`, `peach_v2`, `qca6750` and `wcn7750` config directories alongside `kiwi_v2`,
+which is why the config namespace is per-chip and `annibale` must use `kiwi_v2`.
