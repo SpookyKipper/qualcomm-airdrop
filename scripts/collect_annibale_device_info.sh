@@ -15,6 +15,16 @@
 #   adb shell su -c "sh /data/local/tmp/collect_annibale_device_info.sh"
 #   adb pull /sdcard/annibale_collect.tar.gz
 #
+# Without root the interesting files are unreadable and every section comes out empty
+# rather than wrong-looking: dmesg is restricted, /data/adb and /vendor_dlkm/*.ko are not
+# readable, and settings get is denied. Refuse to produce a misleading archive.
+if [ "$(id -u 2>/dev/null)" != "0" ]; then
+  echo "ERROR: this must run as root." >&2
+  echo "  adb shell su -c 'sh /data/local/tmp/collect_annibale_device_info.sh'" >&2
+  echo "Running as shell yields empty dmesg / stock_ko_sha256 / tainted files." >&2
+  exit 1
+fi
+
 OUT=/sdcard/annibale_collect
 rm -rf "$OUT" /sdcard/annibale_collect.tar.gz
 mkdir -p "$OUT/modules" "$OUT/wifi_cfg" "$OUT/island" "$OUT/awdl"
@@ -46,7 +56,7 @@ echo "[1/7] Build / kernel identity"
 echo "[2/7] Kernel config, resident modules and stock driver identity"
 cat /proc/config.gz > "$OUT/config.gz" 2>/dev/null
 cat /proc/modules   > "$OUT/proc_modules.txt" 2>/dev/null
-cat /proc/sys/kernel/tainted > "$OUT/tainted.txt" 2>/dev/null
+cat /proc/sys/kernel/tainted > "$OUT/tainted.txt" 2>&1
 for m in cfg80211 cnss2 cnss_nl cnss_prealloc cnss_utils hwid ipam \
          qcom_iommu_util qcom_va_minidump sched_walt qca_cld3_kiwi_v2; do
   if [ -d "/sys/module/$m" ]; then
@@ -55,9 +65,18 @@ for m in cfg80211 cnss2 cnss_nl cnss_prealloc cnss_utils hwid ipam \
     echo "$m MISSING"
   fi
 done > "$OUT/resident_modules.txt" 2>&1
-sha256sum /vendor_dlkm/lib/modules/qca_cld3_kiwi_v2.ko 2>/dev/null > "$OUT/stock_ko_sha256.txt"
-modinfo /vendor_dlkm/lib/modules/qca_cld3_kiwi_v2.ko 2>/dev/null > "$OUT/stock_ko_modinfo.txt"
-dmesg 2>/dev/null | grep -iE 'wlan|cnss|qca_cld|hdd|kiwi|icnss|wcn|module' | tail -n 1500 > "$OUT/dmesg_wlan.txt"
+STOCK_KO=/vendor_dlkm/lib/modules/qca_cld3_kiwi_v2.ko
+{
+  ls -l "$STOCK_KO" 2>&1
+  if [ -r "$STOCK_KO" ]; then
+    sha256sum "$STOCK_KO" 2>&1
+    echo "== expected by the bundle: 09624e34971205a162756615e7d632b73ff53eec7209f87160c7471dad9a70fd"
+  else
+    echo "UNREADABLE: $STOCK_KO (needs root)"
+  fi
+} > "$OUT/stock_ko_sha256.txt" 2>&1
+modinfo "$STOCK_KO" > "$OUT/stock_ko_modinfo.txt" 2>&1
+dmesg | grep -iE 'wlan|cnss|qca_cld|hdd|kiwi|icnss|wcn|module' | tail -n 1500 > "$OUT/dmesg_wlan.txt" 2>&1
 
 echo "[3/7] Wi-Fi driver and dependency modules (.ko)"
 for d in /vendor_dlkm/lib/modules /vendor/lib/modules /system_dlkm/lib/modules /odm/lib/modules; do
@@ -68,7 +87,9 @@ for d in /vendor_dlkm/lib/modules /vendor/lib/modules /system_dlkm/lib/modules /
     [ -f "$d/$f" ] && cp "$d/$f" "$OUT/modules/${f}${tag}"
   done
 done
-cp /vendor/etc/wifi/kiwi_v2/WCNSS_qcom_cfg.ini "$OUT/wifi_cfg/kiwi_v2.ini" 2>/dev/null
+cp /vendor/etc/wifi/kiwi_v2/WCNSS_qcom_cfg.ini "$OUT/wifi_cfg/kiwi_v2.ini" 2>&1
+grep -iE '^(gEnableEdcaParams|gEdca|gActionOUIDisableAggressiveEDCA|gChannelBonding|gEnable2x2|gEnableVht|gVht|gEnable11)' \
+  /vendor/etc/wifi/kiwi_v2/WCNSS_qcom_cfg.ini > "$OUT/wifi_cfg/ini_tuning.txt" 2>&1
 ls -la /vendor/etc/wifi/ > "$OUT/wifi_cfg/wifi_etc_ls.txt" 2>&1
 ls -la /vendor/firmware_mnt/image/kiwi/ > "$OUT/wifi_cfg/firmware_kiwi_ls.txt" 2>&1
 
@@ -100,7 +121,7 @@ fi
   echo "== target type / hal"
   cat /sys/module/qca_cld3_kiwi_v2/parameters/* 2>/dev/null | head -n 50
   echo "== dp monitor hints"
-  dmesg 2>/dev/null | grep -iE 'dp_mon|dp_rx_mon|rx_pkt_tlv|mon_pkt_tlv|restitch' | tail -n 200
+  dmesg | grep -iE 'dp_mon|dp_rx_mon|rx_pkt_tlv|mon_pkt_tlv|restitch' | tail -n 200
 } > "$OUT/awdl/runtime_monitor_hints.txt" 2>&1
 
 echo "[6/7] Root persistence probe (does su survive the parent shell?)"
