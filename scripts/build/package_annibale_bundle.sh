@@ -44,7 +44,6 @@ chmod 0755 \
   "$STAGE_DIR/uninstall.sh" \
   "$STAGE_DIR/bin/owly" \
   "$STAGE_DIR/bin/airdropctl" \
-  "$STAGE_DIR/bin/airdropctl" \
   "$STAGE_DIR/bin/airdropd" \
   "$STAGE_DIR/bin/region_check.sh"
 chmod 0644 \
@@ -100,6 +99,8 @@ sha256sum "$OUT_ZIP"
 ls -lh "$OUT_ZIP"
 
 if [[ -f "$APK_PATH" ]]; then
-  cp "$APK_PATH" "$BUILD_OUT/poco-f8-pro-airdrop.apk"
+  if [[ "$APK_PATH" != "$BUILD_OUT/poco-f8-pro-airdrop.apk" ]]; then
+    cp "$APK_PATH" "$BUILD_OUT/poco-f8-pro-airdrop.apk"
+  fi
   sha256sum "$BUILD_OUT/poco-f8-pro-airdrop.apk"
 fi
