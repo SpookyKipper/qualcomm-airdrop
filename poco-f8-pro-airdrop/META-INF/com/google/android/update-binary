@@ -7,10 +7,12 @@ umask 022
 # echo before loading util_functions
 ui_print() { echo "$1"; }
 
-require_new_magisk() {
-  ui_print "*******************************"
-  ui_print " Please install Magisk v20.4+! "
-  ui_print "*******************************"
+require_supported_root() {
+  ui_print "*******************************************"
+  ui_print " No Magisk or KernelSU-family root here."
+  ui_print " Flash this zip from the root manager's"
+  ui_print " Modules page (Install from storage)."
+  ui_print "*******************************************"
   exit 1
 }
 
@@ -22,9 +24,22 @@ ZIPFILE=$3
 
 mount /data 2>/dev/null
 
-[ -f /data/adb/magisk/util_functions.sh ] || require_new_magisk
-. /data/adb/magisk/util_functions.sh
-[ $MAGISK_VER_CODE -lt 20400 ] && require_new_magisk
+if [ -f /data/adb/magisk/util_functions.sh ]; then
+  . /data/adb/magisk/util_functions.sh
+  [ "$MAGISK_VER_CODE" -lt 20400 ] && require_supported_root
+  install_module
+  exit 0
+fi
 
-install_module
-exit 0
+# KernelSU and the forks that keep its layout (SukiSU, KSUN, APatch) never read this file:
+# the manager unpacks the zip and runs customize.sh directly, which is what does the
+# preflight, the checksum pass and the CLI shim. Getting here under one of them means the
+# zip was pushed at a recovery shell, so say that instead of demanding Magisk.
+if [ -d /data/adb/ksu ] || [ -d /data/adb/ap ]; then
+  ui_print "- KernelSU-family root detected (e.g. SukiSU); META-INF installers are unused."
+  ui_print "- Install from the root manager's Modules page (Install from storage)."
+  ui_print "  It runs customize.sh, which performs the preflight and setup."
+  exit 0
+fi
+
+require_supported_root

@@ -98,6 +98,6 @@ fi
 
 ui_print "- Installed. There is no boot service on this device: the stock Wi-Fi driver"
 ui_print "  stays in place until you personally start AirDrop after gaining root."
-ui_print "- Grant root to the 'AirDrop' app in KernelSU when asked."
+ui_print "- Grant root to the 'AirDrop' app in SukiSU (or your KernelSU-family manager)."
 ui_print "- Terminal CLI (as root): su -c 'airdropctl status' (or 'airdropctl help')"
 ui_print "- Reboot at any time to go back to a 100% stock Wi-Fi driver."
