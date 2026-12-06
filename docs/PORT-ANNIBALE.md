@@ -1062,6 +1062,89 @@ fails the gate.
   live `dp_rx_mon_*` path and `soc->rx_pkt_tlv_size` equality (§11.3), plus the stock driver
   hash and resident module set.
 - The app is unchanged functionally; it only learned the new module path, the `boot_service`
-  flag and a one-time control-center tile pin. HyperOS 4 island rendering still has to be
+  flag and a device-name fallback. The control-center tile is added through the existing button,
+  not automatically. HyperOS 4 island rendering still has to be
   confirmed on the device (the app reads `notification_focus_protocol` and falls back to a
   standard notification if it is absent).
+
+### 18.7 Stock vermagic does not match the running kernel
+
+The stock module reports a vermagic that does not correspond to the live kernel:
+
+```
+stock-artifacts/annibale/ko/qca_cld3_kiwi_v2.ko:  vermagic=6.6.57-android15-8-4k SMP preempt mod_unload modversions aarch64
+stock-artifacts/annibale/kernel_banner.txt:       Linux version 6.6.118-android15-8-g0908354dac1b-ab16143355-4k
+```
+
+The stock driver demonstrably loads on this ROM, so the device kernel is not enforcing an exact
+`UTS_RELEASE` match (Android loads vendor modules through a path that passes
+`MODULE_INIT_IGNORE_VERMAGIC`). Two consequences:
+
+- Build against the **live** kernel string, not the stock module's. A module compiled for
+  `6.6.57-android15-8-4k` would be relying on the same leniency that gets the stock one loaded;
+  matching `uname -r` exactly is the only defensible target. That is what
+  `build_annibale_ko.sh` sets via `localversion-android` and what the `--expected-vermagic` gate
+  asserts.
+- Because vermagic is not a hard gate, it is *not* a substitute for the `Module.symvers` CRC
+  check. Modversion CRCs are the thing that actually has to be right, and §18.1 backfills them
+  from the stock module's own `__versions` table.
+
+`verify_ko_abi.py` defaults `--expected-vermagic` to the vermagic recorded in
+`stock_ko_abi.json`, which is the stock module's string. Running it by hand without the flag
+therefore reports a `vermagic_match: false` failure that is *not* a build problem. Always pass
+`--expected-vermagic` from `build_annibale_ko.sh`, or copy it out of
+`stock_ko_abi.txt`'s `device_vermagic` line.
+
+### 18.8 Bundle receipt
+
+Assembled with `scripts/build/package_annibale_bundle.sh`:
+
+| | |
+|---|---|
+| file | `poco-f8-pro-airdrop-magisk-v2.0.0-OS4.0.6.0-k6.6.118.zip` |
+| size | 20 193 847 B |
+| sha256 | `9166414b27d5fff073b53a421d1cf7e04b7ce9634338c46b47333bf0d54dc94b` |
+| entries | 13 (73 483 098 B uncompressed) |
+
+Per-entry hashes are in the archive's own `SHA256SUMS.txt` and verify clean after extraction.
+The kernel module inside is the `0001`+`0002`+`0003` build
+(`7fff12732c8dbdca3f0670be19bcd0c07331ade324849fd17585fcb87250a920`, 19 510 920 B), ABI gate
+13/13, vermagic `6.6.118-android15-8-g0908354dac1b-ab16143355-4k`.
+
+`bin/owly` is not reproducible in the authoring sandbox (rustup and the musl sysroot are fetched
+over HTTPS, which that environment blocks), so it is taken from the upstream dada release:
+
+```
+gh release download v1.9.0 --repo DarkXonline/qualcomm-airdrop --pattern '*.zip'
+unzip -j '*.zip' bin/owly -d owly/bin
+```
+
+`bin/owly`: 12 988 168 B, `ELF 64-bit LSB executable, ARM aarch64, statically linked`,
+sha256 `c0b106ac64b2efbd0f539017e38badbabf74372870834cfcc7b2621f0456dd39`. It is the same
+`omdrop-owl` CLI (`owly`) the dada port ships, which is device-independent. The
+`kernel-module.yml` workflow builds the equivalent binary from source with
+`scripts/build/build_owly.sh`, so a CI-produced bundle has no external provenance.
+
+`bin/owly` and the `.ko` are deliberately not committed (`.gitignore` / repo precedent);
+`poco-f8-pro-airdrop/bin/` in git holds only the shell entrypoints.
+
+### 18.9 CI pipeline
+
+`.github/workflows/kernel-module.yml` replays the whole chain on a stock runner, which is what
+made this port reproducible in the first place:
+
+1. reclaim disk (the kernel tree plus clang-r510928 need ~20 GB),
+2. `annibale_symvers.py`, then assert the generated table is byte-identical to
+   `stock-artifacts/annibale/Module.symvers`,
+3. `build_owly.sh` (rust stable + `aarch64-unknown-linux-musl`, clang-18),
+4. `build_annibale_ko.sh` — baseline + AWDL, 13-check ABI gate per variant,
+5. pull the `airdrop-apk` artifact from the newest successful `android-app.yml` run
+   (best-effort: the bundle is still produced without it),
+6. `package_annibale_bundle.sh`, then re-verify strictly inside the zip: entry modes,
+   `sha256sum -c SHA256SUMS.txt`, and the packaged module's vermagic.
+
+It publishes nothing. Artifacts are per-run. A **draft** release is created only on
+`workflow_dispatch` with `create_draft_release: true`.
+
+Only `work/toolchains` is cached; the Xiaomi trees are re-cloned because the pinned commits are
+cheap compared with a multi-GB cache that would go stale silently.
