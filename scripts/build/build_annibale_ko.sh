@@ -48,7 +48,7 @@ if [[ ! -x "$CLANG_DIR/bin/clang" ]]; then
   echo "[1/7] Fetching AOSP clang-r510928..."
   mkdir -p "$CLANG_DIR"
   if command -v curl >/dev/null 2>&1; then
-    curl -fSL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main-kernel-build-2024/clang-r510928.tar.gz" \
+    curl -fSL --retry 6 --retry-delay 10 --retry-all-errors "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main-kernel-build-2024/clang-r510928.tar.gz" \
       | tar -xz -C "$CLANG_DIR"
   else
     fetch_git_sparse "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86" \
@@ -62,7 +62,7 @@ if [[ ! -d "$BT_DIR/include" ]]; then
   echo "[1b] Fetching kernel build-tools..."
   if command -v curl >/dev/null 2>&1; then
     mkdir -p "$BT_DIR"
-    curl -fSL "https://android.googlesource.com/kernel/prebuilts/build-tools/+archive/refs/heads/main/linux-x86.tar.gz" \
+    curl -fSL --retry 6 --retry-delay 10 --retry-all-errors "https://android.googlesource.com/kernel/prebuilts/build-tools/+archive/refs/heads/main/linux-x86.tar.gz" \
       | tar -xz -C "$BT_DIR"
   else
     fetch_git_sparse "https://android.googlesource.com/kernel/prebuilts/build-tools" "main" "$BT_DIR.repo" "linux-x86"
@@ -79,9 +79,9 @@ if [[ ! -x "$PBT_DIR/linux-x86/bin/bison" ]]; then
     # linux-x86/ is wanted flat, but common/bison/ has to keep its name: bison resolves
     # $BISON_PKGDATADIR/m4sugar/m4sugar.m4.
     mkdir -p "$PBT_DIR/linux-x86" "$PBT_DIR/common/bison"
-    curl -fSL "https://android.googlesource.com/platform/prebuilts/build-tools/+archive/refs/heads/main-kernel-build-2024/linux-x86.tar.gz" \
+    curl -fSL --retry 6 --retry-delay 10 --retry-all-errors "https://android.googlesource.com/platform/prebuilts/build-tools/+archive/refs/heads/main-kernel-build-2024/linux-x86.tar.gz" \
       | tar -xz -C "$PBT_DIR/linux-x86"
-    curl -fSL "https://android.googlesource.com/platform/prebuilts/build-tools/+archive/refs/heads/main-kernel-build-2024/common/bison.tar.gz" \
+    curl -fSL --retry 6 --retry-delay 10 --retry-all-errors "https://android.googlesource.com/platform/prebuilts/build-tools/+archive/refs/heads/main-kernel-build-2024/common/bison.tar.gz" \
       | tar -xz -C "$PBT_DIR/common/bison"
   else
     fetch_git_sparse "https://android.googlesource.com/platform/prebuilts/build-tools" "main-kernel-build-2024" "$PBT_DIR.repo" "linux-x86"
