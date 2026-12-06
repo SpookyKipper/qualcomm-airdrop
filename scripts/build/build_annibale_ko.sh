@@ -139,12 +139,14 @@ ln -sfn ../fw-api "$WORK_DIR/src/wlan/qcacld-3.0/api"
 # 3. Xiaomi's OSS tree references unpublished sibling trees through symlinks. Provide
 #    empty shims so kconfig parses; neither the MCA charger nor hwid is part of this module.
 KROOT="$WORK_DIR/src/kernel-msm"
-mkdir -p "$WORK_DIR/src/vendor/xiaomi/proprietary/mca/driver/mca" \
-         "$WORK_DIR/src/vendor/xiaomi/proprietary/mca/include/mca" \
+#    drivers/power/supply/mca -> ../../../../../vendor/xiaomi/proprietary/mca/driver/mca
+#    resolves five levels up, i.e. "$WORK_DIR/vendor", not "$WORK_DIR/src/vendor". Follow
+#    the link rather than restating its depth, so a different tree layout still works.
+MCA_DIR="$(readlink -m "$KROOT/drivers/power/supply/mca")"
+mkdir -p "$MCA_DIR" "$(dirname "$(dirname "$MCA_DIR")")/include/mca" \
          "$WORK_DIR/src/qcom/opensource/devicetree/bindings"
-printf '# Placeholder: unpublished Xiaomi MCA driver (no CONFIG symbol).\n' \
-  > "$WORK_DIR/src/vendor/xiaomi/proprietary/mca/driver/mca/Kconfig"
-printf '# Nothing to build here.\n' > "$WORK_DIR/src/vendor/xiaomi/proprietary/mca/driver/mca/Makefile"
+printf '# Placeholder: unpublished Xiaomi MCA driver (no CONFIG symbol).\n' > "$MCA_DIR/Kconfig"
+printf '# Nothing to build here.\n' > "$MCA_DIR/Makefile"
 if [[ ! -f "$KROOT/drivers/misc/hwid/Kconfig" ]]; then
   mkdir -p "$KROOT/drivers/misc/hwid"
   printf '# Placeholder: Xiaomi hwid ships as a Kleaf ddk_module (no CONFIG symbol).\n' \
