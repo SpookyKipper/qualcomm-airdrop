@@ -1235,3 +1235,21 @@ Two things the runbook deliberately does that are worth restating:
 - **Gate B is the abort point.** If the firmware will not hold `awdlndi0` + `awdlmon0` alongside
   `wlan0`, no amount of tuning helps and the port needs the NDI-with-firmware-peer design instead
   (§15.1).
+
+### 18.12 Current artifact (pinned `owly`, 14 entries)
+
+Run `47614193707` on `b855597`, after the `owly` pin and the `awdl-snapshot` addition:
+
+| artifact | sha256 | size |
+|---|---|---|
+| `qca_cld3_kiwi_v2-baseline.ko` | `180887047b031adb67c1108738805581d5e17f3f4af77912571d161d6f434f3d` | 19 456 488 B |
+| `qca_cld3_kiwi_v2-awdl.ko` | `f41b49e105f17ff4169a5d6f63ebe43bca03b81e7d3b22243521ae65de795492` | 19 513 160 B |
+| `poco-f8-pro-airdrop-magisk-v2.0.0-OS4.0.6.0-k6.6.118.zip` | `79afacb4d1db7da992bc2e2b7a796b4dcd66c09201586463899617233ad89351` | 14 entries, 73 442 237 B |
+
+Both variants `status: PASS`, 13/13. `bin/owly` inside is `3e6aee05…` (12 942 488 B), built by CI
+from the pinned commit.
+
+**This is the artifact to ship.** Two things worth noting about the numbers: the `.ko` hashes are
+unchanged from run `47609013588`, and the bundled `owly` hash is unchanged too — so the pin
+confirmed what CI was already building rather than changing it. That is the point: the same bytes
+are now reproducible from a recorded revision instead of from "whatever `main` was that morning".
