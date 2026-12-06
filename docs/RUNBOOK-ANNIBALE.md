@@ -64,7 +64,12 @@ falls back to a plain notification and the Super Island path cannot be judged on
 ## Step 1 — install
 
 Flash `poco-f8-pro-airdrop-magisk-v2.0.0-OS4.0.6.0-k6.6.118.zip` from the root manager
-(Modules → Install from storage), then verify:
+(Modules → Install from storage). This is the supported path on **SukiSU Nova**, which unpacks the
+zip and runs `customize.sh` itself — it never executes `META-INF/update-binary`. The zip is also
+Magisk-flashable, but the KernelSU layout is what this bundle targets (`/data/adb/ksu/bin` on
+`PATH` for the `airdropctl` shim).
+
+Then verify:
 
 ```sh
 ls /data/adb/modules/poco-f8-pro-airdrop/bin
@@ -78,7 +83,7 @@ Expected: `Preflight OK: device, kernel, stock driver checksum and dependencies 
 dependencies and the hotspot guard. A failure here means an artifact mismatch, not a driver
 problem — stop and re-read the message.
 
-### If your root manager has no module support
+### Fallback: no module manager at all
 
 The bundle does not need to be *installed* to work — `airdropctl` resolves the module directory
 from its own path and falls back to `/data/adb/modules/poco-f8-pro-airdrop` only when the tree is

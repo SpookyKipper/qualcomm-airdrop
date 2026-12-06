@@ -1296,19 +1296,47 @@ qca_cld3_kiwi_v2,…`, plus `cfg80211` (shared with `mac80211`), `cnss2`, `cnss_
 `qca_cld3_kiwi_v2 12705792 0 - Live (O)`. So the preflight's module set is correct as written.
 
 **Root survives reparenting**: `su -c id` succeeds from a detached `setsid` sub-shell, so
-`airdropd` can be left running after the control shell exits. No `ksud`/`magisk` version was
-reported and `/data/adb` was not listable, so the installer path may need the manual unzip
-documented in `docs/RUNBOOK-ANNIBALE.md`.
+`airdropd` can be left running after the control shell exits.
 
-**Two things this capture could not settle**, both deliberate follow-ups:
+### 18.13b Root capture — gate A is unblocked
 
-1. **Stock `.ko` hash.** `ro.vendor.build.fingerprint` reads
-   `OS4.0.3.1.XPKMI` while the system is `OS4.0.6.0.XPKMIXM`, so whether
-   `/vendor_dlkm/lib/modules/qca_cld3_kiwi_v2.ko` is still the `09624e34…` build the ABI gate was
-   measured against is unproven. This is the one number to capture next; `preflight` enforces it
-   and will refuse to load on a mismatch, which is the safe failure.
-2. **`rx_pkt_tlv_size` (§11.3).** `/sys/module/qca_cld3_kiwi_v2/parameters/*` and `dmesg` came
-   back empty from the `shell` context. It needs a root capture while `awdlmon0` is up.
+The second capture ran as root (`su -c`), which settled the two open items and one wrong guess:
+
+- **Stock `.ko` hash matches exactly.**
+  `/vendor_dlkm/lib/modules/qca_cld3_kiwi_v2.ko` is
+  `09624e34971205a162756615e7d632b73ff53eec7209f87160c7471dad9a70fd` — the same module the 569
+  CRCs and the 13-check ABI gate were measured against. The `ro.vendor.build.fingerprint`
+  `OS4.0.3.1.XPKMI` vs system `OS4.0.6.0.XPKMIXM` split is therefore cosmetic here: the vendor
+  partition carries the right driver. `modinfo` on the device also reports
+  `vermagic: 6.6.57-android15-8-4k`, confirming §18.7 against real hardware rather than against a
+  copy.
+- **Module loading is permitted:** `/proc/sys/kernel/modules_disabled` is `0`, and `insmod`/
+  `rmmod` resolve to toybox.
+- **A KernelSU-family root is present** — the device runs **SukiSU Nova**, which reports through
+  `ksud 3.0.0 (uapi: 6)` and keeps the KernelSU layout `/data/adb/{ksu,lspd,modules,
+  modules_update,service.d}`. The earlier "no module manager" reading was the unprivileged
+  capture's fault, not the device's, so the normal flash path works and the manual unzip in the
+  runbook is only a fallback.
+
+  SukiSU installs a KernelSU-layout module by unpacking the zip and running `customize.sh`
+  itself; it never executes `META-INF/com/google/android/update-binary`. That file previously
+  demanded `/data/adb/magisk/util_functions.sh` and would have reported "Please install Magisk
+  v20.4+" if it were ever reached, so it now detects a KernelSU-family root and points at the
+  manager instead. `customize.sh` only needs `ui_print`, `abort`, `set_perm` and
+  `set_perm_recursive`, all of which SukiSU provides, and it already prefers
+  `/data/adb/ksu/bin` for the `airdropctl` shim, which is on `PATH` for root shells.
+- **The stock driver already carries the primitives the AWDL patches need.** `strings` on the
+  stock `.ko` finds `wlan_mon_drv_ops`, `WMI_VDEV_ADD_MAC_ADDR_TO_RX_FILTER_CMDID` and
+  `send_set_mac_addr_rx_filter_cmd_tlv`, and no `awdl` symbol at all — the expected split: the
+  monitor datapath and the HW-ACK MAC filter exist in the vendor HAL, AWDL itself is ours.
+
+`/proc/sys/kernel/tainted` reads `5632` = `0x1600`, i.e. `O` (out-of-tree module) + `C` (staging
+driver loaded) + `W` (a `WARN` has already fired on this device at some point). Notably **not** `E`
+(unsigned module), so nothing unsigned had been loaded before the capture.
+
+Still open by design: `rx_pkt_tlv_size` (§11.3) needs `awdlmon0` up, so it can only be read after
+Gate B. `dmesg` is now readable but a long-uptime tail is almost entirely wake-on-WLAN chatter;
+the collector captures the boot head separately for that reason.
 
 **Ini values worth knowing for later tuning** (from `kiwi_v2/WCNSS_qcom_cfg.ini`):
 `gEnableEdcaParams=1` (§18.4b), `gChannelBondingMode5GHz=1`, `gEnable2x2=1`, `gVhtRxMCS=2`,
