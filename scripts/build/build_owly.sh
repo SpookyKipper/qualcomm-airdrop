@@ -7,7 +7,7 @@ WORK_DIR="${WORK_DIR:-$PWD/work}"
 OUT_DIR="${OUT_DIR:-$WORK_DIR/out}"
 OMDROP_OWL_URL="${OMDROP_OWL_URL:-https://github.com/t4t5/omdrop-owl.git}"
 # Pinned so a shipped owly can be rebuilt from a stated revision. Bumping this is a
-# deliberate act: re-check that all four patches below still apply at the new commit.
+# deliberate act: re-check that all five patches below still apply at the new commit.
 OMDROP_OWL_COMMIT="${OMDROP_OWL_COMMIT:-9d4b0fe23ba0625922eb500115093a0d738da749}"
 
 mkdir -p "$WORK_DIR/src" "$WORK_DIR/toolchains/rustup" "$WORK_DIR/toolchains/cargo" "$OUT_DIR"
@@ -43,6 +43,7 @@ git -C "$SRC_DIR" apply "$REPO_ROOT/patches/0003-omdrop-owl-musl-renameat2.patch
 git -C "$SRC_DIR" apply "$REPO_ROOT/patches/0004-omdrop-owl-android-standalone.patch"
 git -C "$SRC_DIR" apply "$REPO_ROOT/patches/0005-owly-mdns-periodic-reannounce.patch"
 git -C "$SRC_DIR" apply "$REPO_ROOT/patches/0006-owly-upload-speed-watchdog.patch"
+git -C "$SRC_DIR" apply "$REPO_ROOT/patches/0009-owly-stable-mdns-instance.patch"
 
 CLANG_BIN="${CLANG_BIN:-$(command -v clang-18 || command -v clang)}"
 AR_BIN="${AR_BIN:-$(command -v llvm-ar-18 || command -v llvm-ar)}"
