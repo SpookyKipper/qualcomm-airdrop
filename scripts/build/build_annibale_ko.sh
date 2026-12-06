@@ -75,11 +75,14 @@ fi
 if [[ ! -x "$PBT_DIR/linux-x86/bin/bison" ]]; then
   echo "[1c] Fetching platform build-tools (bison/flex/m4/bc)..."
   if command -v curl >/dev/null 2>&1; then
-    mkdir -p "$PBT_DIR/linux-x86" "$PBT_DIR/common"
+    # Both URLs export a directory, so the tarball holds that directory's contents.
+    # linux-x86/ is wanted flat, but common/bison/ has to keep its name: bison resolves
+    # $BISON_PKGDATADIR/m4sugar/m4sugar.m4.
+    mkdir -p "$PBT_DIR/linux-x86" "$PBT_DIR/common/bison"
     curl -fSL "https://android.googlesource.com/platform/prebuilts/build-tools/+archive/refs/heads/main-kernel-build-2024/linux-x86.tar.gz" \
       | tar -xz -C "$PBT_DIR/linux-x86"
     curl -fSL "https://android.googlesource.com/platform/prebuilts/build-tools/+archive/refs/heads/main-kernel-build-2024/common/bison.tar.gz" \
-      | tar -xz -C "$PBT_DIR/common"
+      | tar -xz -C "$PBT_DIR/common/bison"
   else
     fetch_git_sparse "https://android.googlesource.com/platform/prebuilts/build-tools" "main-kernel-build-2024" "$PBT_DIR.repo" "linux-x86"
     mkdir -p "$PBT_DIR"
@@ -88,6 +91,11 @@ if [[ ! -x "$PBT_DIR/linux-x86/bin/bison" ]]; then
     mv "$PBT_DIR.repo/common" "$PBT_DIR/common"
     rm -rf "$PBT_DIR.repo"
   fi
+fi
+
+if [[ ! -f "$PBT_DIR/common/bison/m4sugar/m4sugar.m4" ]]; then
+  echo "ERROR: bison data dir incomplete at $PBT_DIR/common/bison (need m4sugar/m4sugar.m4)" >&2
+  exit 1
 fi
 
 export PATH="$WORK_DIR/toolchains/bin:$CLANG_DIR/bin:$PBT_DIR/linux-x86/bin:$BT_DIR/bin:$PATH"
