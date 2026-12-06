@@ -76,6 +76,7 @@ jobs:
       # clang-r510928 is ~1.5 GB and the pinned Xiaomi trees are re-cloned every run, so
       # only the toolchain is cached.
       - name: Restore toolchain cache
+        id: tc-cache
         uses: actions/cache@v4
         with:
           path: work/toolchains
@@ -104,6 +105,28 @@ jobs:
 
       - name: Build and verify kernel module
         run: bash scripts/build/build_annibale_ko.sh
+
+      # actions/cache only saves on a successful job, so a failure part-way through the
+      # build would throw away a 1.5 GB clang the next run has to re-fetch. Confirm the
+      # toolchain is complete before saving, so a half-finished fetch cannot poison it.
+      - name: Mark toolchain complete
+        id: tc-ready
+        if: always()
+        run: |
+          if [ -x work/toolchains/clang-r510928/bin/clang ] \
+             && [ -f work/toolchains/plat-build-tools/common/bison/m4sugar/m4sugar.m4 ] \
+             && [ -d work/toolchains/build-tools/include ]; then
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'toolchain incomplete; not saving cache'
+          fi
+
+      - name: Save toolchain cache
+        if: always() && steps.tc-ready.outputs.ready == 'true' && steps.tc-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: work/toolchains
+          key: annibale-toolchain-clang-r510928-v1
 
       - name: Fetch companion APK from the app workflow
         id: apk
