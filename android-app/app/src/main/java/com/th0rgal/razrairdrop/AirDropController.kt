@@ -107,7 +107,9 @@ data class SendResult(
 object AirDropController {
     private val CTL_CANDIDATES = listOf(
         "/data/adb/modules/poco-f8-pro-airdrop/bin/airdropctl",
+        "/data/adb/modules_update/poco-f8-pro-airdrop/bin/airdropctl",
         "/data/adb/modules/xiaomi15-airdrop/bin/airdropctl",
+        "/data/adb/modules_update/xiaomi15-airdrop/bin/airdropctl",
         "/data/adb/modules/razr-airdrop/bin/airdropctl",
         "/data/local/tmp/awdl/airdropctl",
     )

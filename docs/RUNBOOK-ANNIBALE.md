@@ -79,6 +79,26 @@ sh $MOD/bin/airdropctl preflight
 
 Expected: `Preflight OK: device, kernel, stock driver checksum and dependencies all match.`
 
+**Before the first reboot, that directory does not exist yet.** SukiSU stages a freshly flashed
+module in `/data/adb/modules_update/poco-f8-pro-airdrop` and only moves it into
+`/data/adb/modules/poco-f8-pro-airdrop` on the next boot. This is expected, not a failed install,
+and **you do not need to reboot to use AirDrop**: `airdropctl` resolves its own directory, the
+`airdropctl` shim and the app both fall back to the staged copy. Either use the staged path
+
+```sh
+ls /data/adb/modules_update/poco-f8-pro-airdrop/bin
+MOD=/data/adb/modules_update/poco-f8-pro-airdrop
+```
+
+or copy it into place once, which also makes the staged copy irrelevant:
+
+```sh
+cp -a /data/adb/modules_update/poco-f8-pro-airdrop/. /data/adb/modules/poco-f8-pro-airdrop/
+```
+
+The same applies to `owly`: a daemon started from the staged tree keeps running from it, so pick
+one path per session instead of mixing them.
+
 `preflight` checks the codename, the kernel version, the stock `.ko` SHA-256, the ten resident
 dependencies and the hotspot guard. A failure here means an artifact mismatch, not a driver
 problem — stop and re-read the message.

@@ -50,18 +50,34 @@ set_perm "$MODPATH/bin/airdropd" 0 0 0755
 set_perm "$MODPATH/bin/region_check.sh" 0 0 0755
 set_perm "$MODPATH/bin/awdl-snapshot" 0 0 0755
 
-TARGET_CTL="/data/adb/modules/poco-f8-pro-airdrop/bin/airdropctl"
+SHIM_DIR=""
 if [ -d /data/adb/ksu/bin ]; then
-  ln -sfn "$TARGET_CTL" /data/adb/ksu/bin/airdropctl
-  ui_print "- CLI installed: /data/adb/ksu/bin/airdropctl"
+  SHIM_DIR="/data/adb/ksu/bin"
 elif [ -d /data/adb/ap/bin ]; then
-  ln -sfn "$TARGET_CTL" /data/adb/ap/bin/airdropctl
-  ui_print "- CLI installed: /data/adb/ap/bin/airdropctl"
+  SHIM_DIR="/data/adb/ap/bin"
+fi
+if [ -n "$SHIM_DIR" ]; then
+  cat > "$SHIM_DIR/airdropctl" <<'EOF'
+#!/system/bin/sh
+for c in /data/adb/modules/poco-f8-pro-airdrop/bin/airdropctl \
+         /data/adb/modules_update/poco-f8-pro-airdrop/bin/airdropctl; do
+  [ -x "$c" ] && exec "$c" "$@"
+done
+echo "airdropctl: module not found (reboot, or reinstall the module)" >&2
+exit 127
+EOF
+  set_perm "$SHIM_DIR/airdropctl" 0 0 0755
+  ui_print "- CLI installed: $SHIM_DIR/airdropctl"
 else
   mkdir -p "$MODPATH/system/bin"
-  cat > "$MODPATH/system/bin/airdropctl" <<EOF
+  cat > "$MODPATH/system/bin/airdropctl" <<'EOF'
 #!/system/bin/sh
-exec "$TARGET_CTL" "\$@"
+for c in /data/adb/modules/poco-f8-pro-airdrop/bin/airdropctl \
+         /data/adb/modules_update/poco-f8-pro-airdrop/bin/airdropctl; do
+  [ -x "$c" ] && exec "$c" "$@"
+done
+echo "airdropctl: module not found (reboot, or reinstall the module)" >&2
+exit 127
 EOF
   set_perm_recursive "$MODPATH/system" 0 0 0755 0755
   ui_print "- CLI wrapper installed: /system/bin/airdropctl"
@@ -98,6 +114,11 @@ fi
 
 ui_print "- Installed. There is no boot service on this device: the stock Wi-Fi driver"
 ui_print "  stays in place until you personally start AirDrop after gaining root."
+ui_print "- The module is only staged until the next reboot. Before that it lives in"
+ui_print "  /data/adb/modules_update/poco-f8-pro-airdrop and SukiSU has not moved it"
+ui_print "  into /data/adb/modules/poco-f8-pro-airdrop yet. Both the app and the CLI"
+ui_print "  handle this: they fall back to the staged copy, so AirDrop works right now"
+ui_print "  and does not require a reboot first."
 ui_print "- Grant root to the 'AirDrop' app in SukiSU (or your KernelSU-family manager)."
 ui_print "- Terminal CLI (as root): su -c 'airdropctl status' (or 'airdropctl help')"
 ui_print "- Reboot at any time to go back to a 100% stock Wi-Fi driver."
