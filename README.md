@@ -127,7 +127,9 @@ cd android-app && ./gradlew assembleRelease
 BUILD_OUT=../../build-out scripts/build/package_annibale_bundle.sh   # zip + SHA256SUMS.txt + companion APK
 ```
 
-`scripts/build/annibale_symvers.py` is the gate that matters: it must print `569 0 0` (stock modversions, missing, CRC mismatches) before any compile. See [`docs/PORT-ANNIBALE.md`](docs/PORT-ANNIBALE.md) for the handoff and its new `§18` for the field notes from this port.
+`scripts/build/annibale_symvers.py` is the gate that matters: it must print `569 0 0` (stock modversions, missing, CRC mismatches) before any compile.
+
+The companion APK is also built in CI: `.github/workflows/android-app.yml` runs `assembleDebug` + `assembleRelease` on JDK 17 / platform 35 / build-tools 35.0.0 for every change under `android-app/`, verifies the APK with `aapt2`/`apksigner`, prints SHA-256 sums in the job summary and uploads the APKs as the `airdrop-apk` artifact (including a copy named `poco-f8-pro-airdrop.apk` for the bundler). See [`docs/PORT-ANNIBALE.md`](docs/PORT-ANNIBALE.md) for the handoff and its new `§18` for the field notes from this port.
 
 ### 2-Minute Gate 0 Quickstart (Porting to Another Qualcomm Phone)
 
