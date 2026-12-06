@@ -148,6 +148,10 @@ jobs:
           mkdir -p "$WORK_DIR/apk"
           gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name airdrop-apk --dir "$WORK_DIR/apk"
           ls -l "$WORK_DIR/apk"
+          sha256sum "$WORK_DIR/apk"/*.apk
+          # Recorded so a bundle can be traced back to the app build it embedded: the APK is
+          # debug-signed and not byte-reproducible, so its hash differs on every app run.
+          echo "$run_id" > "$WORK_DIR/apk_run_id.txt"
 
       - name: Package bundle
         env:
@@ -218,6 +222,17 @@ jobs:
               printf '| %s | %s B | `%s` |\n' "$(basename "$f")" "$(stat -c%s "$f")" "$(sha256sum "$f" | cut -d' ' -f1)"
             done
             echo
+            if [ -f "$WORK_DIR/apk_run_id.txt" ]; then
+              echo "Companion APK from android-app run $(cat "$WORK_DIR/apk_run_id.txt"):"
+              echo
+              echo '```'
+              sha256sum "$WORK_DIR/apk"/*.apk 2>/dev/null || echo 'no APK staged'
+              echo '```'
+              echo
+            else
+              echo '_Bundled without the companion APK._'
+              echo
+            fi
             echo '<details><summary>ABI gate</summary>'
             echo
             echo '```'

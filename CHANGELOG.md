@@ -5,7 +5,7 @@ Upstream `v1.0.0` (`Th0rgal/qualcomm-airdrop`) provides the original Motorola Ra
 
 ---
 
-## [v2.0.1] — annibale: reproducible CI build, pinned `owly`, on-device runbook
+## [Unreleased] — annibale: reproducible CI build, pinned `owly`, on-device runbook
 - **CI kernel pipeline (`.github/workflows/kernel-module.yml`):** the whole chain now runs on a stock `ubuntu-latest` runner — symvers gate (asserted byte-identical to the committed table), clang-r510928 and build-tools fetch, static `aarch64` `owly` from source, baseline + AWDL `.ko` with the 13-check ABI gate, companion APK pulled from the app workflow, bundle assembled and re-verified inside the archive. Publishes nothing; a **draft** release only on dispatch with `create_draft_release`.
 - **Six build-path bugs fixed, all previously hidden by a warm local tree:** `BISON_PKGDATADIR` extracted one level too high; the MCA Kconfig shim was written to `src/vendor` although the symlink resolves five levels up to `$WORK_DIR/vendor`; `tools/lib/bpf/Makefile` pins `-Werror` with `override` and broke the `resolve_btfids` host tool; gitiles `503`s were not retried; `actions/cache` never saved the 1.5 GB toolchain because early failures skip the post step; and `APK_PATH` lost its `work/` segment, so a green run shipped a bundle **without the companion APK** (now asserted).
 - **`owly` pinned** to `omdrop-owl` `9d4b0fe23ba0625922eb500115093a0d738da749` with `patches/0003`–`0006`, and built from source here as well as in CI. It is not bit-reproducible across hosts (Rust embeds paths and toolchain versions), so provenance is the commit + patch set, not the hash.
