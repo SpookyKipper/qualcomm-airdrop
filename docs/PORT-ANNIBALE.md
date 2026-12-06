@@ -47,7 +47,7 @@ git and must stay that way. Start at §4.2 (hash re-verification), then §7.3 (`
 | `Module.symvers` assembly | **done** — `569 0 0`, see §18.1 |
 | Kernel module build | **done** — baseline + AWDL, 13/13 ABI checks, see §18.4 |
 | CI reproduction | **done** — module + `owly` + bundle on a stock runner, see §18.10 |
-| Runtime / on-device bring-up | **procedure ready, not yet run on hardware** — see §18.6 and `docs/RUNBOOK-ANNIBALE.md` |
+| Runtime / on-device bring-up | **Gates A + B pass on hardware**; transfer not yet validated — §18.14 |
 
 Do **not** start from `scripts/build/build_dada_ko.sh`. That script is the Xiaomi 15
 (`dada` / `peach_v2`) port. `annibale` is `kiwi_v2`. Write a sibling script per §9.
@@ -1347,3 +1347,61 @@ the collector captures the boot head separately for that reason.
 `gVhtTxMCS=2`, `gActionOUIDisableAggressiveEDCA` listing Apple's `0017f2` OUI. The vendor tree
 also carries `peach`, `peach_v2`, `qca6750` and `wcn7750` config directories alongside `kiwi_v2`,
 which is why the config namespace is per-chip and `annibale` must use `kiwi_v2`.
+
+### 18.14 On-device result: Gates A and B pass (2026-12-06)
+
+First hardware run, on the device whose baseline is §18.13b. **The premises this port rests on
+hold.** Module staged in `/data/adb/modules_update/` (SukiSU Nova, `"update": "true"`), payload
+byte-identical to the CI artifact (`awdl.ko` 19 513 160, `owly` 12 942 488).
+
+**Gate A — the ABI is right.** `preflight` passed all six checks, then:
+
+```
+Loaded /data/adb/modules_update/poco-f8-pro-airdrop/qca_cld3_kiwi_v2-awdl.ko in RAM (stock /vendor untouched)
+qca_cld3_kiwi_v2 12230656 0 - Live 0x0000000000000000 (O)
+```
+
+No `err -13`, no `disagrees about version of symbol`, no kCFI trap, and `wlan0` came back. This is
+the decisive check on the whole `Module.symvers` exercise: an unsigned, out-of-tree, CFI-enabled
+module loaded on a locked-bootloader device running `MODULE_SIG_PROTECT=y`, so all 569 modversion
+CRCs matched and `wiphy_register` accepted `cfg80211_ops` at 1032 bytes. Loaded size 12 230 656 vs
+the stock module's 12 705 792 is expected — different build, not a mismatch.
+
+**Gate B — the firmware does concurrent AWDL.** `airdropctl up send-only` with
+`--speed compatible`:
+
+```
+enabled=1 mon=awdlmon0 up=1 mon_vdev=3 ndi_vdev=2 freq=2437 mac=02:17:f2:60:00:02
+tx_acc=275 tx_sub=275 tx_cmp=275 tx_drop=0 tx_pend=0 tx_amsdu=0 tx_st=0 rx_flt=1/1(1)
+
+35: wlan0:     <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 link/ether 3a:f8:bc:5f:d9:7f
+38: awdlndi0:  <BROADCAST,MULTICAST>             mtu 1500 link/ether 02:17:f2:60:80:02
+39: awdlmon0:  <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 8192 link/ieee802.11/radiotap 02:17:f2:60:00:02
+40: awdl0:     <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1450 link/ether 02:17:f2:60:00:02
+
+ping 1.1.1.1: 10 packets transmitted, 10 received, 0% packet loss
+```
+
+Read that as four independent confirmations:
+
+1. **Monitor + NDI vdevs coexist** (`mon_vdev=3`, `ndi_vdev=2`) on `kiwi_v2`. This was §15.1 risk 1,
+   the one thing no amount of symbol analysis could answer, and it is now answered yes.
+2. **The HW MAC-address RX filter was accepted** (`rx_flt=1/1(1)`), i.e. the
+   `WMI_VDEV_ADD_MAC_ADDR_TO_RX_FILTER_CMDID` path the patches rely on works against this firmware
+   (§18.13b found the primitive in the stock driver; this is it executing).
+3. **AWDL action frames actually transmit**: `tx_cmp=275` with `tx_drop=0`. The bridge is driving
+   the `00:17:f2` TX bypass, not just building vdevs.
+4. **`wlan0` is untouched** — 0% ping loss with both AWDL vdevs live, so normal traffic and AWDL
+   genuinely coexist.
+
+Two details worth recording so they are not later mistaken for faults:
+
+- `awdlndi0` is administratively **DOWN** and that is correct. `airdropctl` deliberately raises only
+  `awdlmon0` (RX capture) and the `awdl0` TAP; the NDI vdev exists in firmware for the TX bypass and
+  is not a netdev carrying IP. Its MAC (`…:80:02`) is driver-assigned and distinct from the AWDL
+  address.
+- `tx_amsdu=0` under `--speed compatible` is expected by design, not a stall.
+
+**Still unproven: an actual transfer (Gate D).** Gates A and B were blocking questions; Gate D is
+the one that decides whether the thing is useful, and it also exercises the monitor RX path that
+§11.3 (`rx_pkt_tlv_size`) can break silently.
