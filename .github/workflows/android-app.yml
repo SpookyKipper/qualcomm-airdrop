@@ -1,0 +1,140 @@
+name: Android app
+
+# Builds the shared companion APK (com.th0rgal.razrairdrop) for both device ports.
+# The kernel module is not built here: it needs clang r510928 plus the Xiaomi trees
+# and is documented in scripts/build/build_annibale_ko.sh / docs/PORT-ANNIBALE.md.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'android-app/**'
+      - '.github/workflows/android-app.yml'
+  pull_request:
+    paths:
+      - 'android-app/**'
+      - '.github/workflows/android-app.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: assembleDebug + assembleRelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # The runner image ships the SDK; android-actions/setup-android v3 fails on it
+      # because it still asks sdkmanager for the long-removed "tools" package.
+      - name: Install platform 35 and build-tools 35.0.0
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          SDKMANAGER="$(ls "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -n1)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "no sdkmanager under $SDK" >&2
+            exit 1
+          fi
+          printf 'y\n' | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+          ls "$SDK/platforms" "$SDK/build-tools"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      # Release is signed with AGP's "debug" signing config, so the keystore has to be the
+      # same on every run or each build gets a different signer and installing over the
+      # previous one fails with INSTALL_FAILED_UPDATE_INCOMPATIBLE.
+      #
+      # Caching the single file did not work: AGP creates it during the build, so at the
+      # post-job save the path did not exist yet and the action logged "Path(s) specified
+      # in the action for caching do(es) not exist, hence no cache is being saved" - every
+      # run generated a fresh key. Cache the directory and create the key up front, so the
+      # first run has something to save and later runs reuse it.
+      - name: Restore debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android
+          key: android-debug-keystore-v2-${{ github.repository }}
+
+      - name: Ensure debug keystore
+        run: |
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            mkdir -p "$HOME/.android"
+            keytool -genkeypair -v \
+              -keystore "$HOME/.android/debug.keystore" \
+              -storepass android -keypass android \
+              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "C=US, O=Android, CN=Android Debug"
+          fi
+          keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android | tail -n 3
+
+      - name: Build
+        working-directory: android-app
+        run: |
+          gradle --no-daemon --stacktrace \
+            -Porg.gradle.jvmargs=-Xmx3g \
+            assembleDebug assembleRelease
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p dist
+          cp android-app/app/build/outputs/apk/debug/app-debug.apk dist/razrairdrop-debug.apk
+          if [ -f android-app/app/build/outputs/apk/release/app-release.apk ]; then
+            cp android-app/app/build/outputs/apk/release/app-release.apk dist/razrairdrop-release.apk
+            # the name scripts/build/package_annibale_bundle.sh picks up as APK_PATH
+            cp android-app/app/build/outputs/apk/release/app-release.apk dist/poco-f8-pro-airdrop.apk
+          fi
+          cd dist && sha256sum *.apk | tee SHA256SUMS.txt
+          {
+            echo '### Companion APK'
+            echo
+            echo '| file | size | sha256 |'
+            echo '|---|---|---|'
+            for f in *.apk; do
+              printf '| %s | %s B | `%s` |\n' "$f" "$(stat -c%s "$f")" "$(sha256sum "$f" | cut -d' ' -f1)"
+            done
+            echo
+            echo "_Signed with the CI debug key; the module takes the stock Wi-Fi driver path unchanged._"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify APK
+        run: |
+          BT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0"
+          "$BT/aapt2" dump badging dist/razrairdrop-release.apk | head -5
+          "$BT/apksigner" verify --print-certs dist/razrairdrop-release.apk | head -5 | tee /tmp/certs.txt
+          {
+            echo
+            echo '### Signing certificate'
+            echo
+            echo 'This must stay identical between runs, or an APK cannot be installed over'
+            echo 'the previous build (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`).'
+            echo
+            echo '```'
+            grep -E 'certificate (DN|SHA-256)' /tmp/certs.txt || echo 'could not read certs'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: airdrop-apk
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30

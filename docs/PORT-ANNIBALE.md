@@ -44,9 +44,10 @@ git and must stay that way. Start at §4.2 (hash re-verification), then §7.3 (`
 | Stock ABI reference | **done** (`parse_ko` on stock `.ko` succeeds, all gate inputs known) |
 | Source trees identified | **done** (exact Xiaomi branches, not CLO guesses) |
 | Patch strategy | **done** (target file + hunk line numbers verified in tree) |
-| `Module.symvers` assembly | **not done** — spec in §7 |
-| Kernel module build | **not done** — spec in §9 |
-| Runtime / on-device bring-up | **not started** |
+| `Module.symvers` assembly | **done** — `569 0 0`, see §18.1 |
+| Kernel module build | **done** — baseline + AWDL, 13/13 ABI checks, see §18.4 |
+| CI reproduction | **done** — module + `owly` + bundle on a stock runner, see §18.10 |
+| Runtime / on-device bring-up | **works on hardware** — iPad→phone AirDrop transfer verified, §18.15 |
 
 Do **not** start from `scripts/build/build_dada_ko.sh`. That script is the Xiaomi 15
 (`dada` / `peach_v2`) port. `annibale` is `kiwi_v2`. Write a sibling script per §9.
@@ -934,3 +935,560 @@ to a **draft release**, commits no binaries. Adapt for 6.6.118.
   `MiCode/Xiaomi_Kernel_OpenSource` @ `annibale-w-oss`.
 - Prior-art behaviour: `Th0rgal/qualcomm-airdrop`, `DarkXonline/qualcomm-airdrop`,
   `thisismartinn/qualcomm-airdrop-xiaomi` (`docs/NEZHA.md`, `docs/NEZHA-CHECKS.md`).
+
+---
+
+## 18. Implementation status (this repository)
+
+Everything below was produced here, in this tree, against the artifacts in
+`stock-artifacts/annibale/`. It is written as corrections and confirmations to §§0–17,
+not as a replacement for them.
+
+### 18.1 `Module.symvers` — gate result `569 0 0`
+
+`scripts/build/annibale_symvers.py` merges three CRC sources and refuses to write a usable
+table unless every stock modversion resolves:
+
+| Source | Symbols | Notes |
+|---|---|---|
+| vmlinux, CRC-mined from `boot_a.img` kallsyms | 9 116 exported, 9 123 used | `KALLSYMS_ALL=y`, so `__ksymtab*` / `__kcrctab*` zip directly against `__crc_*` |
+| vendor `.ko` (`cfg80211`, `cnss2`, `cnss_nl`, `cnss_prealloc`, `cnss_utils`, `ipam`) | 543 | `__crc_<sym>` symbols, `EXPORT_SYMBOL_GPL` recovered from the `__kcrctab_gpl` section name |
+| stock `qca_cld3_kiwi_v2.ko` `__versions` | 7 (backfill) | exporters whose `.ko` is not in this bundle |
+
+**Correction to §7.2:** the vendor `__kcrctab` entries are **4-byte**, not 64-bit. Reading
+`<Q` yields 139 CRC mismatches; reading `<I` yields zero. The script probes both widths and
+picks the one that reproduces the stock reference, so a future tree with
+`CONFIG_MODULE_REL_CRCS=y` still works.
+
+**The seven backfilled symbols** — all imported by stock, all exported by modules this
+handoff does not ship (`qcom_iommu_util`, `qcom_va_minidump`, `sched-walt`, `hwid`):
+
+```
+get_hw_country_version  get_hw_version_platform  qcom_iommu_get_mappings_configuration
+qcom_va_md_add_region   qcom_va_md_register      qcom_va_md_unregister
+walt_get_cpus_taken
+```
+
+Their CRC is taken from the stock module's own `__versions`, which is authoritative: the stock
+`.ko` loaded against exactly those exporters on this ROM, so the value it recorded is the value
+the kernel compares ours against. `--no-backfill` reproduces the strict view (`569 7 0`).
+Unlike the dada port, `nf_register_net_hooks` / `nf_unregister_net_hooks` **do** resolve here
+(they are vmlinux exports).
+
+### 18.2 §8.3(a) resolved — keep the `NO_RX_PKT_HDR_TLV` hunk
+
+`CONFIG_NO_RX_PKT_HDR_TLV=y` in `qcacld-3.0/configs/sun_gki_kiwi-v2_defconfig:144`, and
+`qcacld-3.0/configs/config_to_feature.h:1732` defines `NO_RX_PKT_HDR_TLV (1)` under it. Hunk 1
+of `0002` is therefore correctness-critical on `kiwi_v2` and is kept.
+
+### 18.3 §8.3(b) resolved — `TARGET_TYPE_KIWI` is 31
+
+`qca-wifi-host-cmn/hif/inc/target_type.h:75` defines `TARGET_TYPE_KIWI 31`; `PEACH` is 37
+(`:103`). Both coexistence conditions in `dp_mon_ht2_rx_ring_cfg()` now read
+`(target_type == TARGET_TYPE_PEACH || target_type == TARGET_TYPE_KIWI)`. `awdl_lmac` discovery
+is untouched — no forced LMAC value.
+
+### 18.4 Patches and build
+
+`patches/annibale/0001-qcacld-3.0-kiwi-concurrent-awdl.patch` and
+`patches/annibale/0002-qca-wifi-host-cmn-kiwi-awdl-mon-coexist-5.2.1.119O.patch` are
+regenerated from the pinned `annibale-w-oss` tree and apply with **zero fuzz**
+(`git -C <wlan> apply <patch>`). `0001` differs from the shared SoC patch only in hunk offsets
+and one context line: `wlan_hdd_del_monitor()` in `wlan_hdd_main.c` ends `hdd_close_adapter(...)`
+followed directly by `}`, with no trailing blank line, so `hdd_awdl_on_mon_stop(adapter)` is
+inserted there by hand and the hunk regenerated.
+
+`scripts/build/build_annibale_ko.sh` performs §9 end to end. Two things it has to shim that
+§9 does not mention:
+
+1. `drivers/misc/Kconfig` sources `drivers/misc/hwid/Kconfig`, and
+   `drivers/power/supply/Kconfig` sources `drivers/power/supply/mca/Kconfig`, but neither tree
+   is published — the latter is a symlink into `vendor/xiaomi/proprietary/mca/`. Both are
+   replaced with empty `Kconfig` + `Makefile` shims so `olddefconfig` can parse. No CONFIG
+   symbol for either appears in the device config, so nothing is lost.
+2. `make prepare scripts` does not produce `$KBUILD_OUT/scripts/module.lds` here, which makes
+   `Makefile.modfinal` report `No rule to make target 'qca_cld3_kiwi_v2.ko'`. The script
+   preprocesses `scripts/module.lds.S` explicitly (same step `build_dada_ko.sh` already had).
+   `bc` is taken from the platform build-tools (`gavinhoward-bc`), `pahole` from the kernel
+   build-tools.
+
+### 18.4b `0003` — Global-build EDCA parity (verified against the stock module)
+
+Xiaomi's stock driver disables the CN-only EDCA parameter sets on non-CN builds, and the
+published OSS tree does not. That gate is visible in `stock-artifacts/annibale/ko/qca_cld3_kiwi_v2.ko`:
+
+```
+1a68f4:  bl  get_hw_country_version          ; only call site in the whole module
+1a68f8:  mov w21, w0
+1a690c:  mov w9, #0x1c1c                     ; psoc cfg slot of "gEnableEdcaParams"
+1a6918:  ldrb w8, [x8, x9]
+1a691c:  strb w8, [x20, #0x3d0]              ; edca_params->enable_edca_params = ini value
+...
+1a6a6c:  cbz w21, 0x1a6a90                   ; CN build (country version 0): keep the ini value
+1a6a88:  strb wzr, [x20, #0x3d0]             ; non-CN build: force it to 0
+1a6a8c:  bl  qdf_trace_msg                   ; "%s: set enable_edca_params 0 due to not CN build"
+```
+
+`strings` on the stock module confirms the message text
+(`%s: set enable_edca_params 0 due to not CN build`, `.rodata+0x134ad4`) and the function name
+passed with it (`mlme_init_qos_edca_params`, `.rodata+0xd7166`). `annibale` is a Global/HK build
+(`ro.boot.hwc=GL`, `ro.miui.region=HK`), i.e. country version != 0, so stock always forces the
+flag off there.
+
+The OSS tree has no such gate (no reference to `get_hw_country_version` anywhere — which is
+also why the symbol sits in the "stock imports, we do not" list). `patches/annibale/0003` closes
+the gap by setting `enable_edca_params = false` unconditionally.
+
+**This is load-bearing on `annibale`, not a no-op.** The device's own
+`/vendor/etc/wifi/kiwi_v2/WCNSS_qcom_cfg.ini:221` ships `gEnableEdcaParams=1` (comment: "Enable
+edca parameter for CN"), so without `0003` the OSS build would raise the aggressive EDCA cwmin
+values to 2 that stock forces back to the defaults on this `GL`/`HK` build. With `0003` the module
+reproduces stock exactly. `bin/region_check.sh` in the bundle snapshots the live value and the
+resulting dmesg lines if this ever needs re-checking on a new ROM.
+
+Related, and useful for later tuning: the same ini sets
+`gActionOUIDisableAggressiveEDCA=ac853d 00 01 0017f2 07 06010103010000 fe 01`, i.e. the driver
+already disables aggressive EDCA for Apple's `00:17:f2` action frames independently of the above.
+
+### 18.5 ABI receipts
+
+`docs/abi-receipts/annibale/baseline_abi_report.json` and `awdl_abi_report.json` hold the full
+`verify_ko_abi.py` output. With
+`--ignore-missing-stock get_hw_country_version,get_hw_version_platform,nf_register_net_hooks,nf_unregister_net_hooks`
+all thirteen checks pass on both variants, including `this_module` 1536 @ offset 24,
+`cfg80211_ops` 1032, `wlan_drv_ops` 144/704, `pld_pcie_ops` 168 and zero CFI externals. The
+four ignored symbols are the same four the dada port ignores; they are code paths this config
+does not compile (hwid is unpublished, the netfilter hook path is OEM-only). Any *other* delta
+fails the gate.
+
+### 18.6 What still needs the device
+
+- The shipped bundle (`poco-f8-pro-airdrop/`, §10 model) has never been run on hardware: the
+  firmware go/no-go (NDI + monitor vdev concurrency, `00:17:f2` Action and `0x0088` QoS-DATA
+  acceptance) is §15.1 and cannot be answered off-device.
+- `scripts/collect_annibale_device_info.sh` gathers what is still unknown without releasing root
+  reach: the HyperOS 4 focus/Island protocol version, whether `su` survives a killed parent, the
+  live `dp_rx_mon_*` path and `soc->rx_pkt_tlv_size` equality (§11.3), plus the stock driver
+  hash and resident module set.
+- The app is unchanged functionally; it only learned the new module path, the `boot_service`
+  flag and a device-name fallback. The control-center tile is added through the existing button,
+  not automatically. HyperOS 4 island rendering still has to be
+  confirmed on the device (the app reads `notification_focus_protocol` and falls back to a
+  standard notification if it is absent).
+
+### 18.7 Stock vermagic does not match the running kernel
+
+The stock module reports a vermagic that does not correspond to the live kernel:
+
+```
+stock-artifacts/annibale/ko/qca_cld3_kiwi_v2.ko:  vermagic=6.6.57-android15-8-4k SMP preempt mod_unload modversions aarch64
+stock-artifacts/annibale/kernel_banner.txt:       Linux version 6.6.118-android15-8-g0908354dac1b-ab16143355-4k
+```
+
+The stock driver demonstrably loads on this ROM, so the device kernel is not enforcing an exact
+`UTS_RELEASE` match (Android loads vendor modules through a path that passes
+`MODULE_INIT_IGNORE_VERMAGIC`). Two consequences:
+
+- Build against the **live** kernel string, not the stock module's. A module compiled for
+  `6.6.57-android15-8-4k` would be relying on the same leniency that gets the stock one loaded;
+  matching `uname -r` exactly is the only defensible target. That is what
+  `build_annibale_ko.sh` sets via `localversion-android` and what the `--expected-vermagic` gate
+  asserts.
+- Because vermagic is not a hard gate, it is *not* a substitute for the `Module.symvers` CRC
+  check. Modversion CRCs are the thing that actually has to be right, and §18.1 backfills them
+  from the stock module's own `__versions` table.
+
+`verify_ko_abi.py` defaults `--expected-vermagic` to the vermagic recorded in
+`stock_ko_abi.json`, which is the stock module's string. Running it by hand without the flag
+therefore reports a `vermagic_match: false` failure that is *not* a build problem. Always pass
+`--expected-vermagic` from `build_annibale_ko.sh`, or copy it out of
+`stock_ko_abi.txt`'s `device_vermagic` line.
+
+### 18.8 Bundle receipts
+
+**Superseded — kept as provenance.** These describe the first assemblies, before `owly` was
+pinned and before `bin/awdl-snapshot` existed (13 entries). Current bundles have 14 entries; take
+the one attached to the newest green `Kernel module (annibale)` run.
+
+| | |
+|---|---|
+| file | `poco-f8-pro-airdrop-magisk-v2.0.2-OS4.0.6.0-k6.6.118.zip` |
+| size | 20 193 847 B |
+| sha256 | `9166414b27d5fff073b53a421d1cf7e04b7ce9634338c46b47333bf0d54dc94b` |
+| entries | 13 (73 483 098 B uncompressed) |
+
+Per-entry hashes are in the archive's own `SHA256SUMS.txt` and verify clean after extraction.
+The kernel module inside is the `0001`+`0002`+`0003` build
+(`7fff12732c8dbdca3f0670be19bcd0c07331ade324849fd17585fcb87250a920`, 19 510 920 B), ABI gate
+13/13, vermagic `6.6.118-android15-8-g0908354dac1b-ab16143355-4k`.
+
+**These hashes are host-specific.** The module embeds the absolute source paths of the tree it
+was compiled in (`__FILE__` in trace strings), so the same sources, config and compiler produce
+a different `.ko` from a different checkout directory. The two builds in this repository differ
+**only** in `.rodata.str` / `.rodata.str1.1` (+2 205 B path text):
+
+| build host | `.ko` sha256 | size |
+|---|---|---|
+| authoring sandbox, `/workspace/build/src/wlan` | `7fff12732c8dbdca3f0670be19bcd0c07331ade324849fd17585fcb87250a920` | 19 510 920 B |
+| GitHub runner, `.../work/src/wlan-awdl` | `f41b49e105f17ff4169a5d6f63ebe43bca03b81e7d3b22243521ae65de795492` | 19 513 160 B |
+
+Everything that decides whether the module loads — `this_module`, the three `*_ops` struct
+sizes, every modversion CRC, CFI externals, vermagic — is identical, and both pass 13/13.
+Compare builds by their ABI receipt, not by their file hash.
+
+### `owly` provenance
+
+`bin/owly` is built from source by `scripts/build/build_owly.sh` from **`omdrop-owl` pinned at
+`9d4b0fe23ba0625922eb500115093a0d738da749`** with `patches/0003`–`0006` applied. The pin is
+enforced (the script fetches the commit and fails if `HEAD` does not match), so a shipped binary
+can be rebuilt from a stated revision.
+
+The binary is **not bit-reproducible across hosts**, and that is expected for Rust: paths and
+toolchain versions end up in the artifact. Three builds of the same source differ:
+
+| build | size | sha256 |
+|---|---|---|
+| GitHub runner, rust stable | 12 942 488 B | `3e6aee054732220788def52058537c355e8d18d98f11b9d7dd06ca4d715210b2` |
+| authoring sandbox, rustc 1.100.0 | 12 926 744 B | `35ed920e89340f4d0fb89c391a7377d8c4500daa30340c4ac397ab99671fe85d` |
+| DarkXonline `v1.9.0` release (earlier, imported) | 12 988 168 B | `c0b106ac64b2efbd0f539017e38badbabf74372870834cfcc7b2621f0456dd39` |
+
+Identify `owly` by *(commit, patch set, rustc version)*, not by hash — the same rule as the `.ko`
+in §18.8. An earlier local bundle used the upstream release binary directly because this sandbox
+could not fetch rustup; that is history, `build_owly.sh` now works here too.
+
+`bin/owly`, `bin/awdl-snapshot`'s output and the `.ko` are deliberately not committed
+(`.gitignore` / repo precedent); `poco-f8-pro-airdrop/bin/` in git holds only the shell
+entrypoints.
+
+### 18.9 CI pipeline
+
+`.github/workflows/kernel-module.yml` replays the whole chain on a stock runner, which is what
+made this port reproducible in the first place:
+
+1. reclaim disk (the kernel tree plus clang-r510928 need ~20 GB),
+2. `annibale_symvers.py`, then assert the generated table is byte-identical to
+   `stock-artifacts/annibale/Module.symvers`,
+3. `build_owly.sh` (rust stable + `aarch64-unknown-linux-musl`, clang-18),
+4. `build_annibale_ko.sh` — baseline + AWDL, 13-check ABI gate per variant,
+5. pull the `airdrop-apk` artifact from the newest successful `android-app.yml` run
+   (best-effort: the bundle is still produced without it),
+6. `package_annibale_bundle.sh`, then re-verify strictly inside the zip: entry modes,
+   `sha256sum -c SHA256SUMS.txt`, and the packaged module's vermagic.
+
+It publishes nothing. Artifacts are per-run. A **draft** release is created only on
+`workflow_dispatch` with `create_draft_release: true`.
+
+Only `work/toolchains` is cached; the Xiaomi trees are re-cloned because the pinned commits are
+cheap compared with a multi-GB cache that would go stale silently.
+
+### 18.10 CI receipts
+
+The pipeline is green end to end on a stock `ubuntu-latest` runner
+(`Kernel module (annibale)`, run `47609013588`, dispatch/push on the port branch). Steps that had
+to be fixed before it would pass, all of them real bugs in the build path rather than in the port:
+
+1. **`BISON_PKGDATADIR` one level too high.** `+archive/.../common/bison.tar.gz` exports that
+   directory's *contents*, so extracting into `common/` put `m4sugar/` at `common/m4sugar/` and
+   `olddefconfig` died with `bison: .../common/bison/m4sugar/m4sugar.m4: cannot open`. The
+   git-sparse fallback and `build_all.sh` were already correct; only the curl branch was wrong.
+2. **MCA Kconfig shim in the wrong tree.** `drivers/power/supply/mca` goes up *five* levels, so it
+   resolves to `$WORK_DIR/vendor`, not `$WORK_DIR/src/vendor`. A tree that already had the
+   sibling `vendor/` directory resolves by accident, which is why the sandbox build never hit it.
+   Now follows the link with `readlink -m`.
+3. **`-Werror` in the vendored libbpf.** `tools/lib/bpf/Makefile` pins `override CFLAGS += -Werror`,
+   unreachable from the command line, and `prepare` builds `resolve_btfids` against it. Dropped:
+   it is a host-side BTF helper, and `llvm-strip` removes BTF from the module anyway.
+4. **Transient gitiles 503s.** The four `+archive` fetches now use `--retry-all-errors`.
+5. **Toolchain cache never saved.** `actions/cache` only saves on success, so every early failure
+   threw away 1.5 GB of clang. Now saved explicitly once the fetch is verifiably complete.
+6. **APK silently missing from the bundle.** `APK_PATH` omitted the `work/` segment, and
+   `package_annibale_bundle.sh` only *warns* about a missing APK, so a green run shipped a
+   12-entry bundle with no companion app. Both the path and a hard assertion in the verification
+   step are fixed.
+
+Result of that run (pre-`owly`-pin, 13-entry bundle):
+
+| artifact | sha256 | size |
+|---|---|---|
+| `qca_cld3_kiwi_v2-baseline.ko` | `180887047b031adb67c1108738805581d5e17f3f4af77912571d161d6f434f3d` | 19 456 488 B |
+| `qca_cld3_kiwi_v2-awdl.ko` | `f41b49e105f17ff4169a5d6f63ebe43bca03b81e7d3b22243521ae65de795492` | 19 513 160 B |
+| `poco-f8-pro-airdrop-magisk-v2.0.2-OS4.0.6.0-k6.6.118.zip` | `cd57846c896c5289eaabd2daa701727aa306ef098b3699a2166309b4fed129ea` | 13 entries, 73 439 658 B unpacked |
+
+Both variants: `status: PASS`, 13/13. The `.ko` hash reproduced byte-for-byte across two separate
+CI runs, so the runner build is deterministic; only the embedded source path makes it differ from
+a differently-rooted local build (§18.8).
+
+Because `owly` is compiled from source in CI (`scripts/build/build_owly.sh`), this bundle carries
+no external binary provenance, unlike the locally assembled one.
+
+### 18.11 On-device acceptance
+
+`docs/RUNBOOK-ANNIBALE.md` is the procedure to follow on the phone: baseline capture, install, then
+gates A (module loads) → B (vdevs up) → C (frames transmit) → D (real transfer) → E (teardown and
+rollback), each with expected output and abort criteria. It ships a helper alongside `airdropctl`:
+
+`bin/awdl-snapshot` writes `/sdcard/annibale_awdl_snapshot-<timestamp>.tar.gz` containing the live
+`awdl_*` parameters, the vdev state (`ip -d link`, `ip addr`, `iw dev`), a filtered dmesg, the
+`airdropctl` state/logs and `config.env` with the MAC redacted. It is read-only and changes
+nothing, so it can be run after every gate and the tarballs sent back together with the Step 0
+`annibale_collect.tar.gz`. That is enough to diagnose a failure without a second session.
+
+Two things the runbook deliberately does that are worth restating:
+
+- **Gate D starts at `--speed compatible`, not at the shipped default.** The bundle defaults to
+  `SPEED_PROFILE=max` (HT MCS-7, A-MSDU=2, `collect_us=1500`) for parity with the dada bundle, but
+  the only configuration ever observed completing a real transfer in this project's field notes was
+  `awdl_phy=0`, `awdl_rate_mbps=6`. First validation therefore runs the profile that has actually
+  been seen to work, and only then steps up through `fast` and `max`, one variable at a time.
+- **Gate B is the abort point.** If the firmware will not hold `awdlndi0` + `awdlmon0` alongside
+  `wlan0`, no amount of tuning helps and the port needs the NDI-with-firmware-peer design instead
+  (§15.1).
+
+### 18.12 Current artifact (pinned `owly`, 14 entries)
+
+Run `47622167935` on `b940608`, after the `owly` pin, the `awdl-snapshot` addition and the
+KernelSU-family installer fix:
+
+| artifact | sha256 | size |
+|---|---|---|
+| `qca_cld3_kiwi_v2-baseline.ko` | `180887047b031adb67c1108738805581d5e17f3f4af77912571d161d6f434f3d` | 19 456 488 B |
+| `qca_cld3_kiwi_v2-awdl.ko` | `f41b49e105f17ff4169a5d6f63ebe43bca03b81e7d3b22243521ae65de795492` | 19 513 160 B |
+| `poco-f8-pro-airdrop-magisk-v2.0.2-OS4.0.6.0-k6.6.118.zip` | `052c4545ec693483c2c772f6af93a38009ae151dc3eee8eab0274742cc4b8838` | 14 entries, 73 443 090 B |
+
+Both variants `status: PASS`, 13/13. `bin/owly` inside is `3e6aee05…` (12 942 488 B), built by CI
+from the pinned commit.
+
+**This is the artifact to ship.** The `.ko` hashes have been stable across every run since
+`47609013588`, and the bundled `owly` (`3e6aee05…`) has not moved either — the pin recorded what
+CI was already building rather than changing it. Only the zip changes when bundle contents change,
+here because the embedded APK is rebuilt per app run.
+
+Verified against the target device (§18.13b): the stock module this was ABI-matched to is the one
+actually installed, `modules_disabled=0`, and a KernelSU-family root (SukiSU Nova) is present.
+
+### 18.13 Device baseline (first capture)
+
+From `scripts/collect_annibale_device_info.sh` on the target device. The capture was taken by a
+`shell` process rather than root, so `dmesg`, `tainted`, `modinfo` and the stock `.ko` hash came
+back empty — the collector now refuses to run unprivileged rather than emit a misleading archive.
+
+**Identity matches the build, exactly.** `uname -a` and `/proc/version` report
+`6.6.118-android15-8-g0908354dac1b-ab16143355-4k` with `clang r510928` and the same link timestamp
+as `stock-artifacts/annibale/kernel_banner.txt`, and `/proc/config.gz` is **byte-identical** to
+`stock-artifacts/annibale/boot_ikconfig.config`
+(`9aa0063c296300a886fe13c23b95030212c61587d790424151f1baaa9aa5de9d`). The port was built against
+this ROM. Also confirmed: `ro.product.device=annibale`, `ro.product.model=2510DPC44G`,
+`annibale_global`, `OS4.0.6.0.XPKMIXM`, SDK 37, `ro.boot.slot_suffix=_b`,
+`ro.boot.verifiedbootstate=green`, `ro.boot.flash.locked=1`, `ro.debuggable=0`, SELinux
+`Enforcing`.
+
+**Super Island is available.** `notification_focus_protocol=3` is present in
+`settings list system`, and SystemUI exposes the
+`miui.statusbar.notification.public` provider
+(`com.android.systemui/.statusbar.notification.NotificationProviderPublic`). The app reads that
+same key via `Settings.System.getInt(..., "notification_focus_protocol", 0)`, so the island path
+is applicable on HyperOS 4 / Android 17 rather than falling back to a plain notification. Note
+`settings get system notification_focus_protocol` fails with a `cmd: Failure calling service
+settings` transaction error while `settings list system` succeeds — the collector uses `list`, and
+so does anything else that needs this value.
+
+**All dependencies are resident**, in `(O)` out-of-tree form, including the exporters behind the
+two backfilled `hwid` symbols: `hwid 20480 15 qca_cld3_kiwi_v2,…`, `qcom_iommu_util 86016 9
+qca_cld3_kiwi_v2,…`, `qcom_va_minidump 24576 6 qca_cld3_kiwi_v2,…`, `sched_walt 618496 13
+qca_cld3_kiwi_v2,…`, plus `cfg80211` (shared with `mac80211`), `cnss2`, `cnss_nl`,
+`cnss_prealloc`, `cnss_utils`, `ipam`. The stock driver's own list is
+`qca_cld3_kiwi_v2 12705792 0 - Live (O)`. So the preflight's module set is correct as written.
+
+**Root survives reparenting**: `su -c id` succeeds from a detached `setsid` sub-shell, so
+`airdropd` can be left running after the control shell exits.
+
+### 18.13b Root capture — gate A is unblocked
+
+The second capture ran as root (`su -c`), which settled the two open items and one wrong guess:
+
+- **Stock `.ko` hash matches exactly.**
+  `/vendor_dlkm/lib/modules/qca_cld3_kiwi_v2.ko` is
+  `09624e34971205a162756615e7d632b73ff53eec7209f87160c7471dad9a70fd` — the same module the 569
+  CRCs and the 13-check ABI gate were measured against. The `ro.vendor.build.fingerprint`
+  `OS4.0.3.1.XPKMI` vs system `OS4.0.6.0.XPKMIXM` split is therefore cosmetic here: the vendor
+  partition carries the right driver. `modinfo` on the device also reports
+  `vermagic: 6.6.57-android15-8-4k`, confirming §18.7 against real hardware rather than against a
+  copy.
+- **Module loading is permitted:** `/proc/sys/kernel/modules_disabled` is `0`, and `insmod`/
+  `rmmod` resolve to toybox.
+- **A KernelSU-family root is present** — the device runs **SukiSU Nova**, which reports through
+  `ksud 3.0.0 (uapi: 6)` and keeps the KernelSU layout `/data/adb/{ksu,lspd,modules,
+  modules_update,service.d}`. The earlier "no module manager" reading was the unprivileged
+  capture's fault, not the device's, so the normal flash path works and the manual unzip in the
+  runbook is only a fallback.
+
+  SukiSU installs a KernelSU-layout module by unpacking the zip and running `customize.sh`
+  itself; it never executes `META-INF/com/google/android/update-binary`. That file previously
+  demanded `/data/adb/magisk/util_functions.sh` and would have reported "Please install Magisk
+  v20.4+" if it were ever reached, so it now detects a KernelSU-family root and points at the
+  manager instead. `customize.sh` only needs `ui_print`, `abort`, `set_perm` and
+  `set_perm_recursive`, all of which SukiSU provides, and it already prefers
+  `/data/adb/ksu/bin` for the `airdropctl` shim, which is on `PATH` for root shells.
+- **The stock driver already carries the primitives the AWDL patches need.** `strings` on the
+  stock `.ko` finds `wlan_mon_drv_ops`, `WMI_VDEV_ADD_MAC_ADDR_TO_RX_FILTER_CMDID` and
+  `send_set_mac_addr_rx_filter_cmd_tlv`, and no `awdl` symbol at all — the expected split: the
+  monitor datapath and the HW-ACK MAC filter exist in the vendor HAL, AWDL itself is ours.
+
+`/proc/sys/kernel/tainted` reads `5632` = `0x1600`, i.e. `O` (out-of-tree module) + `C` (staging
+driver loaded) + `W` (a `WARN` has already fired on this device at some point). Notably **not** `E`
+(unsigned module), so nothing unsigned had been loaded before the capture.
+
+Still open by design: `rx_pkt_tlv_size` (§11.3) needs `awdlmon0` up, so it can only be read after
+Gate B. `dmesg` is now readable but a long-uptime tail is almost entirely wake-on-WLAN chatter;
+the collector captures the boot head separately for that reason.
+
+**Ini values worth knowing for later tuning** (from `kiwi_v2/WCNSS_qcom_cfg.ini`):
+`gEnableEdcaParams=1` (§18.4b), `gChannelBondingMode5GHz=1`, `gEnable2x2=1`, `gVhtRxMCS=2`,
+`gVhtTxMCS=2`, `gActionOUIDisableAggressiveEDCA` listing Apple's `0017f2` OUI. The vendor tree
+also carries `peach`, `peach_v2`, `qca6750` and `wcn7750` config directories alongside `kiwi_v2`,
+which is why the config namespace is per-chip and `annibale` must use `kiwi_v2`.
+
+### 18.14 On-device result: Gates A and B pass (2026-12-06)
+
+First hardware run, on the device whose baseline is §18.13b. **The premises this port rests on
+hold.** Module staged in `/data/adb/modules_update/` (SukiSU Nova, `"update": "true"`), payload
+byte-identical to the CI artifact (`awdl.ko` 19 513 160, `owly` 12 942 488).
+
+**Gate A — the ABI is right.** `preflight` passed all six checks, then:
+
+```
+Loaded /data/adb/modules_update/poco-f8-pro-airdrop/qca_cld3_kiwi_v2-awdl.ko in RAM (stock /vendor untouched)
+qca_cld3_kiwi_v2 12230656 0 - Live 0x0000000000000000 (O)
+```
+
+No `err -13`, no `disagrees about version of symbol`, no kCFI trap, and `wlan0` came back. This is
+the decisive check on the whole `Module.symvers` exercise: an unsigned, out-of-tree, CFI-enabled
+module loaded on a locked-bootloader device running `MODULE_SIG_PROTECT=y`, so all 569 modversion
+CRCs matched and `wiphy_register` accepted `cfg80211_ops` at 1032 bytes. Loaded size 12 230 656 vs
+the stock module's 12 705 792 is expected — different build, not a mismatch.
+
+**Gate B — the firmware does concurrent AWDL.** `airdropctl up send-only` with
+`--speed compatible`:
+
+```
+enabled=1 mon=awdlmon0 up=1 mon_vdev=3 ndi_vdev=2 freq=2437 mac=02:17:f2:60:00:02
+tx_acc=275 tx_sub=275 tx_cmp=275 tx_drop=0 tx_pend=0 tx_amsdu=0 tx_st=0 rx_flt=1/1(1)
+
+35: wlan0:     <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 link/ether 3a:f8:bc:5f:d9:7f
+38: awdlndi0:  <BROADCAST,MULTICAST>             mtu 1500 link/ether 02:17:f2:60:80:02
+39: awdlmon0:  <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 8192 link/ieee802.11/radiotap 02:17:f2:60:00:02
+40: awdl0:     <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1450 link/ether 02:17:f2:60:00:02
+
+ping 1.1.1.1: 10 packets transmitted, 10 received, 0% packet loss
+```
+
+Read that as four independent confirmations:
+
+1. **Monitor + NDI vdevs coexist** (`mon_vdev=3`, `ndi_vdev=2`) on `kiwi_v2`. This was §15.1 risk 1,
+   the one thing no amount of symbol analysis could answer, and it is now answered yes.
+2. **The HW MAC-address RX filter was accepted** (`rx_flt=1/1(1)`), i.e. the
+   `WMI_VDEV_ADD_MAC_ADDR_TO_RX_FILTER_CMDID` path the patches rely on works against this firmware
+   (§18.13b found the primitive in the stock driver; this is it executing).
+3. **AWDL action frames actually transmit**: `tx_cmp=275` with `tx_drop=0`. The bridge is driving
+   the `00:17:f2` TX bypass, not just building vdevs.
+4. **`wlan0` is untouched** — 0% ping loss with both AWDL vdevs live, so normal traffic and AWDL
+   genuinely coexist.
+
+Two details worth recording so they are not later mistaken for faults:
+
+- `awdlndi0` is administratively **DOWN** and that is correct. `airdropctl` deliberately raises only
+  `awdlmon0` (RX capture) and the `awdl0` TAP; the NDI vdev exists in firmware for the TX bypass and
+  is not a netdev carrying IP. Its MAC (`…:80:02`) is driver-assigned and distinct from the AWDL
+  address.
+- `tx_amsdu=0` under `--speed compatible` is expected by design, not a stall.
+
+**Still unproven: an actual transfer (Gate D).** Gates A and B were blocking questions; Gate D is
+the one that decides whether the thing is useful, and it also exercises the monitor RX path that
+§11.3 (`rx_pkt_tlv_size`) can break silently.
+
+### 18.15 On-device result: Gate D passes — a real AirDrop transfer (2026-12-06)
+
+Same session as §18.14. After the module was made visible at the canonical path
+(`/data/adb/modules/poco-f8-pro-airdrop`), receiving was armed and an **iPad (`Kipper iPad`,
+`72:31:04:21:af:72`, AirDrop "Everyone") sent a real file to the phone**:
+
+```
+$ airdropctl up ask
+  ... "receive_running":true,"daemon_running":true,"discoverable":true,"mode":"ask"
+
+$ airdropctl browse 30
+  "trying AWDL peer 72:31:04:21:af:72"
+  "940c9143647d   \"Kipper iPad\" ([fe80::7031:4ff:fe21:af72%40]:8770)"
+
+$ airdropctl accept
+  {"ok":true,"answer":"y"}
+
+$ ls -l /sdcard/Download/AirDrop/
+  -rw-rw---- 1 u0_a315 media_rw 356333 2026-12-06 15:59 IMG_1807.PNG
+  bf01d8a86355e8fa74c50e080717bdae7817efd99a97ad095e4cb0901a6fa25e  IMG_1807.PNG
+```
+
+Content verified by the operator as correct. AWDL counters over the session:
+`tx_acc=4430 tx_sub=4430 tx_cmp=4429 tx_drop=0 tx_pend=1 rx_flt=1/1(1)`.
+
+Why this settles more than "a file arrived":
+
+- **`awdl_tx_stats` stays at zero drops** across ~4400 transmitted frames, so the `00:17:f2`
+  action-frame bypass and `0x0088` QoS-data path are both being driven cleanly by this firmware.
+- **The peer was reached over `awdl0`** — the mDNS/`owly` peer line resolves to
+  `[fe80::7031:4ff:fe21:af72%40]:8770`, where interface index `40` is `awdl0` from §18.14. Discovery,
+  the TAP, and the port-8770 handling are all working on this device.
+- **§11.3 (`rx_pkt_tlv_size`) is cleared.** That was the one risk flagged as *silent*: the data
+  arrives through the monitor path (`awdlmon0` → `owly standalone` → `awdl0` TAP), so an
+  `rx_pkt_tlv_size` / `rx_mon_pkt_tlv_size` mismatch would have produced captured frames that never
+  reassemble into a usable packet. The file arrived intact, so the size assumption holds for this
+  build.
+
+**Status: the port works on hardware.** Gates A, B and D pass; Gate C is demonstrated by the
+counters. Gate E (teardown, 10-cycle repeat, stock rollback) and any throughput measurement are the
+remaining items — see `docs/RUNBOOK-ANNIBALE.md`.
+
+Not yet exercised on-device: the HyperOS Super Island card for a real transfer (§18.13 confirmed the
+protocol setting exists; the transfer above was driven from the CLI), and the app's own Start/Accept
+UI.
+
+### 18.16 Duplicate "POCO F8 Pro" on Apple devices, and the flags/0007 correction (2026-12-06)
+
+After a few `down`/`up` cycles the iPad listed **two** entries with the same name. Both were ours,
+and the cause is in `owly`, not in the ROM or the driver:
+
+```
+receiving as "POCO F8 Pro" (6ae1be9fd847) on [fe80::17:f2ff:fe60:2]:8771, flags 0x89
+receiving as "POCO F8 Pro" (2b52786814d2) on [fe80::17:f2ff:fe60:2]:8771, flags 0x89
+```
+
+- **New instance every start.** `run_receiver` minted `random_service_id()` per process
+  (`owly-cli/src/airdrop.rs`), so each restart advertised a fresh `_airdrop._tcp` instance and a
+  fresh `owly-<id>` host.
+- **The old one never says goodbye.** The goodbye is the last thing the announce task does
+  (`driver/mdns.rs`, `socket.send_to(&service.goodbye(), group)`), reached only when the
+  `Registration` handle drops (`_stop: oneshot::Sender<()>`). `airdropctl` stops the receiver by
+  killing the pid, which never unwinds, so no goodbye reaches the air and Apple keeps the record
+  until TTL expiry. Tapping the ghost fails; only the newest answers.
+
+Port `8771` is not a leak: `RECEIVE_PORT` is 8771 by design, and the `:8770` seen in an earlier
+`browse` line was the peer's port.
+
+**Fix — `patches/0009-owly-stable-mdns-instance.patch`.** The instance name is derived from the
+AWDL interface MAC (`/sys/class/net/<iface>/address`, falling back to the interface-id octets of
+the link-local address), so a restart re-announces the same identity instead of adding a second
+one. The sender path keeps `random_service_id()`, which is correct for a transient advert.
+
+The rebuilt binary was compared against the shipped one before replacing it — same size class,
+identical presence of every probed marker (`withdrawn`, `asking`, no `rx_status`/`tx_status`), and
+the `.ko` is untouched (`f41b49e1…`).
+
+Two earlier claims did **not** survive this check:
+
+| Claim | Reality |
+|---|---|
+| owly advertises `flags 0x3f9` with `SupportsIris` / `SupportsAssetBundle` | Advertises `RECEIVER_FLAGS = 0x089`. Grepping `patches/` and the whole owly tree for `3f9`, `SupportsIris`, `AssetBundle`, `PFMedia` finds nothing, and neither the dada nor the annibale `airdropctl` passes `--flags`. An Apple device will not offer an inbound `.pvt` bundle. |
+| `patches/0007` / `0008` implement progress and relaxed rate limits | No build script applies them. `build_owly.sh` applies `0003`–`0006` only. `airdropd` *reads* `rx_status.tsv` and never writes it, and the shipped binary contains no `rx_status.tsv` string, so that file has no producer: the rich progress path is inert and the transfer itself is unaffected. |
+
+Both are left as-is deliberately: wiring `0007`/`0008` in would change the daemon a real transfer
+has already been validated against, which is out of scope for a minimal change.

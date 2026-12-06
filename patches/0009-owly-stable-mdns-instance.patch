@@ -1,0 +1,39 @@
+diff --git a/crates/owly-cli/src/airdrop.rs b/crates/owly-cli/src/airdrop.rs
+--- a/crates/owly-cli/src/airdrop.rs
++++ b/crates/owly-cli/src/airdrop.rs
+@@ -434,6 +434,26 @@
+     Ok(mdns::service_id(bytes))
+ }
+ 
++fn stable_service_id(iface: &Interface) -> String {
++    let mac = std::fs::read_to_string(format!("/sys/class/net/{}/address", iface.name))
++        .ok()
++        .and_then(|text| {
++            let mut bytes = [0u8; 6];
++            let mut parts = text.trim().split(':');
++            for byte in &mut bytes {
++                *byte = u8::from_str_radix(parts.next()?, 16).ok()?;
++            }
++            parts.next().is_none().then_some(bytes)
++        });
++    let bytes = mac.unwrap_or_else(|| {
++        let octets = iface.addr.octets();
++        [
++            octets[10], octets[11], octets[12], octets[13], octets[14], octets[15],
++        ]
++    });
++    mdns::service_id(bytes)
++}
++
+ /// BLE-5: a fresh tag per advert.
+ fn random_tag() -> io::Result<[u8; 3]> {
+     let mut tag = [0; 3];
+@@ -744,7 +764,7 @@
+     let (receiver, mut events) = Receiver::bind(addr, &identity, Options::new(config, dir)).await?;
+     tokio::spawn(receiver.run());
+ 
+-    let service_id = random_service_id()?;
++    let service_id = stable_service_id(iface);
+     let registration = if no_mdns {
+         None
+     } else {

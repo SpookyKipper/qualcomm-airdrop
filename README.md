@@ -1,8 +1,8 @@
-# qualcomm-airdrop (Xiaomi 15 `dada` Port)
+# qualcomm-airdrop (Xiaomi 15 `dada` + POCO F8 Pro `annibale` Ports)
 
 **Native Apple AirDrop (AWDL) on rooted Qualcomm Android phones — stock Wi-Fi firmware, zero `/boot` or `/vendor` modifications, SELinux Enforcing, regular Wi-Fi stays connected.**
 
-This fork extends [`Th0rgal/qualcomm-airdrop`](https://github.com/Th0rgal/qualcomm-airdrop) with a hardened **Xiaomi 15 (`dada`)** port featuring **HyperOS Super Island**, **bidirectional Apple Live Photo ↔ Xiaomi Motion Photo conversion (with audio)**, **Transfer History**, and **Mi Share-style transfer cancellation**.
+This fork extends [`Th0rgal/qualcomm-airdrop`](https://github.com/Th0rgal/qualcomm-airdrop) with two hardened HyperOS ports — **Xiaomi 15 (`dada`)** and **POCO F8 Pro (`annibale`)** — both featuring **HyperOS Super Island**, **bidirectional Apple Live Photo ↔ Xiaomi Motion Photo conversion (with audio)**, **Transfer History**, and **Mi Share-style transfer cancellation**.
 
 ![iPhone discovering Xiaomi 15 over native AirDrop](docs/assets/xiaomi15-airdrop-demo.jpg)
 
@@ -12,6 +12,7 @@ This fork extends [`Th0rgal/qualcomm-airdrop`](https://github.com/Th0rgal/qualco
 
 | Device | SoC / Wi-Fi Chip | OS / Kernel | Status | Notes |
 |---|---|---|---|---|
+| **POCO F8 Pro** (`annibale`, model `2510DPC44G`) | SM8750 / `qca_cld3_kiwi_v2` (`5.2.1.119O`; chip model not confirmed on-device — `kiwi` target type `31`, distinct from `peach`'s `37`) | HyperOS 4 / Android 17 (`OS4.0.6.0.XPKMIXM`, `6.6.118`) | ✅ Working — real iPad→phone AirDrop transfer verified | Locked bootloader + per-session root: no boot service, `airdropctl load` after gaining root. Receiving is validated; sending, teardown cycles and throughput still need their gates, see [§18.15](docs/PORT-ANNIBALE.md). Procedure: [`docs/RUNBOOK-ANNIBALE.md`](docs/RUNBOOK-ANNIBALE.md) |
 | **Xiaomi 15** (`dada`) | SM8750 / WCN7851 (`peach_v2`, `5.2.1.119O`) | HyperOS 3 (`xiaomi.eu OS3.0.307.0.WOCCNXM`, `6.6.118`) | ✅ Working | [Prebuilt v1.9.0 release](../../releases) — HyperOS Super Island, Live↔Motion Photos, Cancel |
 | **Motorola Razr 60 Ultra** (`leap_geuw`) | SM8750 / WCN7851 (`peach_v2`, `5.2.1.114E`) | Android 15 (`6.6.46`) | ✅ Working | Upstream [`Th0rgal/qualcomm-airdrop`](https://github.com/Th0rgal/qualcomm-airdrop) (`v1.0.0`) |
 | *Your Qualcomm phone* | *WCN6855 / WCN7850 / WCN7851 (`qcacld-3.0`)* | *Android 13–16* | 🧪 Untested | Run Gate 0 below & adapt patches |
@@ -23,12 +24,21 @@ This fork extends [`Th0rgal/qualcomm-airdrop`](https://github.com/Th0rgal/qualco
 - **Hardened RAM-only kernel swap:** Loads `qca_cld3_peach_v2-awdl.ko` strictly in RAM from `/data/adb/modules/xiaomi15-airdrop/` with strict preflight verification (device, kernel, stock `.ko` SHA-256, required modules, SoftAP check), opt-in boot loading, boot-loop guard, and automatic rollback to the stock Xiaomi driver on failure.
 - **Native HyperOS Super Island (`miui.focus.param` v3):** Live Accept/Decline prompts, real-time transfer progress rings, and a **Mi Share-style circular progress-ring `X` cancel button** for both sending and receiving.
 - **Bidirectional Live Photo ↔ Motion Photo (with audio):**
-  - **iPhone / iPad → Xiaomi 15:** Advertises Apple Live Photo capabilities (`flags 0x3f9`, `SupportsIris`, `SupportsAssetBundle`, `PFMediaCapabilities`), receives full `.pvt` Live Photo bundles, transcodes QuickTime `lpcm` audio to AAC LC, preserves HEVC B-frames, and saves Xiaomi Gallery-compatible `MVIMG_*.jpg` Motion Photos.
+  - **iPhone / iPad → Xiaomi 15:** The app-side conversion is complete — full `.pvt` Live Photo bundles, QuickTime `lpcm` audio transcoded to AAC LC, HEVC B-frames preserved, saved as Xiaomi Gallery-compatible `MVIMG_*.jpg` Motion Photos. **Caveat:** the receiver advertises `flags 0x89` (`RECEIVER_FLAGS`), not the Live Photo bits (`0x3f9` / `SupportsIris` / `SupportsAssetBundle`), because no patch in this tree sets them — so an Apple device will send a still rather than a bundle until that is implemented (see [`docs/PORT-ANNIBALE.md`](docs/PORT-ANNIBALE.md) §18.16).
   - **Xiaomi 15 → iPhone / iPad:** Splits `MVIMG_*.jpg` Motion Photos into `.pvt` bundles with Apple `MakerNote` UUIDs, QuickTime `.MOV` (`mebx` `still-image-time` + native Apple QuickTime v2 `lpcm` audio), and `metadata.plist` — with both a global Settings toggle and a per-share **Send as Live Photo** checkbox.
 - **Transfer History & Active Cancel:** Persistent history screen with thumbnails (via MediaStore ownership handoff, no broad storage permissions), open/folder actions, and a one-tap Cancel button on in-flight transfers.
 - **Live Speed Profiles:** Switch between `max` (HT MCS7 65 Mbps + A-MSDU), `fast` (HT MCS4 39 Mbps + A-MSDU), and `compatible` (OFDM 6 Mbps) on the fly.
 
-See [`CHANGELOG.md`](CHANGELOG.md) for the full `v1.1.0` → `v1.9.0` revision history.
+See [`CHANGELOG.md`](CHANGELOG.md) for the full `v1.1.0` → `v2.0.0` revision history.
+
+---
+
+## POCO F8 Pro (`annibale`) Highlights
+
+- **Different Wi-Fi module, same generation:** `annibale` runs `qca_cld3_kiwi_v2.ko` (`5.2.1.119O`), not `peach_v2`. The AWDL mechanism is shared, but the module name, sysfs path (`/sys/module/qca_cld3_kiwi_v2/parameters/awdl_*`), stock `.ko` hash and dependency set all differ - so it is a separate build and a separate bundle.
+- **Locked bootloader, per-session root:** the device ships `flash.locked=1` / `verifiedbootstate=green` and only ever has temporary root. There is **no boot service**: the stock driver stays in place until you start AirDrop after gaining root, and a reboot is always the rollback. Nothing is written to `/vendor`, `/vendor_dlkm`, `/boot` or `/system`, so Play Integrity boot state is unaffected.
+- **Reproducible source pins:** build from `MiCode/vendor_qcom_opensource_wlan` `annibale-w-oss` `55250c0` and `MiCode/Xiaomi_Kernel_OpenSource` `annibale-w-oss` `f66f8c8`; `Module.symvers` is assembled from the device's own `boot_a.img` kallsyms plus the shipped vendor `.ko`, and gated on all **569** stock modversion CRCs before compiling.
+- **Same app, same island, same cancel UX:** the companion app, HyperOS Super Island cards, Transfer History, control-center tile and Live↔Motion Photo conversion are shared with the `dada` port. The only app-side differences are the module path (`/data/adb/modules/poco-f8-pro-airdrop`) and the default AirDrop name (device model).
 
 ---
 
@@ -77,6 +87,29 @@ Inspect the patches directly:
 
 ---
 
+## Install (POCO F8 Pro `annibale` - `OS4.0.6.0.XPKMIXM`, Kernel `6.6.118`)
+
+> The prebuilt `qca_cld3_kiwi_v2-awdl.ko` is ABI-matched to `OS4.0.6.0.XPKMIXM` + kernel `6.6.118`. `airdropctl` re-verifies the stock driver SHA-256 before swapping and refuses to load if your ROM differs.
+
+1. Flash `poco-f8-pro-airdrop-magisk-v2.0.2-OS4.0.6.0-k6.6.118.zip` in **SukiSU / KernelSU** (or Magisk) and install the bundled companion APK.
+2. Gain root (the module installs no boot hooks, so nothing is loaded yet).
+3. Start AirDrop from the app, the **control-center tile**, or the CLI:
+
+```sh
+su -c "airdropctl preflight"        # device, kernel, stock .ko hash, deps, hotspot guard
+su -c "airdropctl test-stock-cycle" # optional: prove rmmod/insmod of the stock driver is safe
+su -c "airdropctl load"             # swap in the patched driver (RAM only)
+su -c "airdropctl start ask"        # discoverable, Ask before accepting
+su -c "airdropctl status"
+su -c "airdropctl unload"           # back to the stock driver without rebooting
+```
+
+Everything else (`set-config`, `browse`, `send`, `cancel-send`, `cancel-receive`) behaves exactly as on the `dada` port. Reboot at any time for a 100% stock Wi-Fi stack.
+
+**First time on this device, follow [`docs/RUNBOOK-ANNIBALE.md`](docs/RUNBOOK-ANNIBALE.md)** rather than the short form above: it runs the gates in order (module loads → vdevs up → frames transmit → real transfer → rollback), starts from the `compatible` speed profile instead of the shipped `max` default, and captures evidence at each step with `awdl-snapshot`.
+
+---
+
 ## Build from Source (Xiaomi 15 `dada`)
 
 ```sh
@@ -85,6 +118,20 @@ scripts/build/build_dada_userspace.sh   # patches omdrop-owl (0003..0008) & buil
 cd android-app && ./gradlew assembleRelease
 scripts/build/package_dada_magisk.sh    # assembles Magisk/KernelSU zip + SHA256SUMS.txt
 ```
+
+## Build from Source (POCO F8 Pro `annibale`)
+
+```sh
+python3 scripts/build/annibale_symvers.py   # 569-symbol gate -> stock-artifacts/annibale/Module.symvers
+scripts/build/build_annibale_ko.sh          # baseline + AWDL .ko, ABI-verified against 13 checks
+scripts/build/build_dada_userspace.sh       # same owly userspace (patches 0003..0008), static aarch64-musl
+cd android-app && ./gradlew assembleRelease
+BUILD_OUT=../../build-out scripts/build/package_annibale_bundle.sh   # zip + SHA256SUMS.txt + companion APK
+```
+
+`scripts/build/annibale_symvers.py` is the gate that matters: it must print `569 0 0` (stock modversions, missing, CRC mismatches) before any compile.
+
+The companion APK is also built in CI: `.github/workflows/android-app.yml` runs `assembleDebug` + `assembleRelease` on JDK 17 / platform 35 / build-tools 35.0.0 for every change under `android-app/`, verifies the APK with `aapt2`/`apksigner`, prints SHA-256 sums in the job summary and uploads the APKs as the `airdrop-apk` artifact (including a copy named `poco-f8-pro-airdrop.apk` for the bundler). See [`docs/PORT-ANNIBALE.md`](docs/PORT-ANNIBALE.md) for the handoff and its new `§18` for the field notes from this port.
 
 ### 2-Minute Gate 0 Quickstart (Porting to Another Qualcomm Phone)
 
@@ -106,7 +153,9 @@ See [`docs/NOTES.md`](docs/NOTES.md) and [`docs/AWDL-SPEC.md`](docs/AWDL-SPEC.md
 
 - **Fixed-channel discovery latency:** Announces on a single configured channel (Ch 6 / 44 / 149) rather than dynamically hopping the peer's AWDL channel sequence, so initial discovery can take a few seconds.
 - **No simultaneous SoftAP hotspot:** WCN7851 cannot run SoftAP and the AWDL monitor vdev concurrently.
-- **Kernel/ROM coupling:** Because `qca_cld3_peach_v2-awdl.ko` is an out-of-tree kernel module, it must be rebuilt after ROM or kernel OTA updates.
+- **Kernel/ROM coupling:** Because `qca_cld3_peach_v2-awdl.ko` / `qca_cld3_kiwi_v2-awdl.ko` are out-of-tree kernel modules, they must be rebuilt after ROM or kernel OTA updates.
+- **POCO F8 Pro only:** the monitor-vdev coexistence patch accepts the `PEACH` and `KIWI` target types; other WCN7851 devices need their own target-type entry (see `patches/annibale/0002`).
+- **No boot-time AirDrop on `annibale`:** root is per-session, so the receiver cannot be armed automatically after a reboot.
 
 ---
 
