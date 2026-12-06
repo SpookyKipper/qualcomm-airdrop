@@ -1,0 +1,14 @@
+diff --git a/qcacld-3.0/components/mlme/core/src/wlan_mlme_main.c b/qcacld-3.0/components/mlme/core/src/wlan_mlme_main.c
+index 051db9d..a69b4e0 100644
+--- a/qcacld-3.0/components/mlme/core/src/wlan_mlme_main.c
++++ b/qcacld-3.0/components/mlme/core/src/wlan_mlme_main.c
+@@ -1606,8 +1606,7 @@ static void
+ mlme_init_qos_edca_params(struct wlan_objmgr_psoc *psoc,
+ 			  struct wlan_mlme_edca_params *edca_params)
+ {
+-	edca_params->enable_edca_params =
+-			cfg_get(psoc, CFG_EDCA_ENABLE_PARAM);
++	edca_params->enable_edca_params = false;
+ 
+ 	edca_params->enable_wmm_txop =
+ 			cfg_get(psoc, CFG_ENABLE_WMM_TXOP);

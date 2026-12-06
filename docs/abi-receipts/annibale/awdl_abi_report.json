@@ -17,8 +17,8 @@
   },
   "built": {
     "file": "out/qca_cld3_kiwi_v2-awdl.ko",
-    "file_size": 19511008,
-    "sha256": "b833f07084a0a1417c67f29285a65d285b7fed322c85310b5c92c8eaa63f3052",
+    "file_size": 19510920,
+    "sha256": "7fff12732c8dbdca3f0670be19bcd0c07331ade324849fd17585fcb87250a920",
     "comment": "Android (11368308, +pgo, +bolt, +lto, +mlgo, based on r510928) clang version 18.0.0 (https://android.googlesource.com/toolchain/llvm-project 477610d4d0d988e69dbc3fae4fe86bff3f07f2b5)",
     "vermagic": "6.6.118-android15-8-g0908354dac1b-ab16143355-4k SMP preempt mod_unload modversions aarch64",
     "name": "qca_cld3_kiwi_v2",

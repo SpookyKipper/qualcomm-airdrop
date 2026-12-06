@@ -1011,6 +1011,36 @@ inserted there by hand and the hunk regenerated.
    `bc` is taken from the platform build-tools (`gavinhoward-bc`), `pahole` from the kernel
    build-tools.
 
+### 18.4b `0003` — Global-build EDCA parity (verified against the stock module)
+
+Xiaomi's stock driver disables the CN-only EDCA parameter sets on non-CN builds, and the
+published OSS tree does not. That gate is visible in `stock-artifacts/annibale/ko/qca_cld3_kiwi_v2.ko`:
+
+```
+1a68f4:  bl  get_hw_country_version          ; only call site in the whole module
+1a68f8:  mov w21, w0
+1a690c:  mov w9, #0x1c1c                     ; psoc cfg slot of "gEnableEdcaParams"
+1a6918:  ldrb w8, [x8, x9]
+1a691c:  strb w8, [x20, #0x3d0]              ; edca_params->enable_edca_params = ini value
+...
+1a6a6c:  cbz w21, 0x1a6a90                   ; CN build (country version 0): keep the ini value
+1a6a88:  strb wzr, [x20, #0x3d0]             ; non-CN build: force it to 0
+1a6a8c:  bl  qdf_trace_msg                   ; "%s: set enable_edca_params 0 due to not CN build"
+```
+
+`strings` on the stock module confirms the message text
+(`%s: set enable_edca_params 0 due to not CN build`, `.rodata+0x134ad4`) and the function name
+passed with it (`mlme_init_qos_edca_params`, `.rodata+0xd7166`). `annibale` is a Global/HK build
+(`ro.boot.hwc=GL`, `ro.miui.region=HK`), i.e. country version != 0, so stock always forces the
+flag off there.
+
+The OSS tree has no such gate (no reference to `get_hw_country_version` anywhere — which is
+also why the symbol sits in the "stock imports, we do not" list). `patches/annibale/0003` closes
+the gap by setting `enable_edca_params = false` unconditionally. It is a no-op when
+`gEnableEdcaParams` is 0 (the `CFG_INI_BOOL` default) and restores stock behaviour when the
+`kiwi_v2/WCNSS_qcom_cfg.ini` enables it. `bin/region_check.sh` in the bundle snapshots the
+device's value and the resulting dmesg lines if this ever needs re-checking on a new ROM.
+
 ### 18.5 ABI receipts
 
 `docs/abi-receipts/annibale/baseline_abi_report.json` and `awdl_abi_report.json` hold the full

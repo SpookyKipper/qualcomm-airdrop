@@ -233,9 +233,11 @@ if [[ "${BUILD_AWDL:-1}" == "1" ]]; then
   rm -rf "$AWDL_SRC"
   cp -a "$WORK_DIR/src/wlan" "$AWDL_SRC"
   sed -i 's/\r$//' "$REPO_ROOT/patches/annibale/0001-qcacld-3.0-kiwi-concurrent-awdl.patch" \
-    "$REPO_ROOT/patches/annibale/0002-qca-wifi-host-cmn-kiwi-awdl-mon-coexist-5.2.1.119O.patch"
+    "$REPO_ROOT/patches/annibale/0002-qca-wifi-host-cmn-kiwi-awdl-mon-coexist-5.2.1.119O.patch" \
+    "$REPO_ROOT/patches/annibale/0003-qcacld-3.0-kiwi-global-edca-params.patch"
   git -C "$AWDL_SRC" apply "$REPO_ROOT/patches/annibale/0001-qcacld-3.0-kiwi-concurrent-awdl.patch"
   git -C "$AWDL_SRC" apply "$REPO_ROOT/patches/annibale/0002-qca-wifi-host-cmn-kiwi-awdl-mon-coexist-5.2.1.119O.patch"
+  git -C "$AWDL_SRC" apply "$REPO_ROOT/patches/annibale/0003-qcacld-3.0-kiwi-global-edca-params.patch"
   build_variant awdl "$AWDL_SRC" \
     "$OUT_DIR/qca_cld3_kiwi_v2-awdl.ko" \
     "$OUT_DIR/awdl_abi_report.json"
