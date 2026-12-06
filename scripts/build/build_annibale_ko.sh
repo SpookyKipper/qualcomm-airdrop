@@ -154,6 +154,16 @@ if [[ ! -f "$KROOT/drivers/misc/hwid/Kconfig" ]]; then
   printf '# Nothing to build here.\n' > "$KROOT/drivers/misc/hwid/Makefile"
 fi
 
+# resolve_btfids vendors libbpf, and tools/lib/bpf/Makefile pins -Werror with `override`,
+# so it cannot be relaxed from the command line. Some host toolchains report
+# -Wincompatible-pointer-types-discards-qualifiers for libbpf.c's `next_path = strchr(...)`,
+# which then aborts `prepare`. This is a host-side BTF helper: the target objects, their CRCs
+# and the resulting .ko are unaffected, and llvm-strip drops BTF from the module anyway.
+if grep -q '^override CFLAGS += -Werror -Wall' "$KROOT/tools/lib/bpf/Makefile"; then
+  sed -i 's|^override CFLAGS += -Werror -Wall|override CFLAGS += -Wall|' \
+    "$KROOT/tools/lib/bpf/Makefile"
+fi
+
 # 4. Kernel output tree pinned to the device's own IKCONFIG + Xiaomi perf fragments.
 echo "[3/7] Preparing kbuild-out for 6.6.118-android15-8..."
 sed -i 's|^SUBLEVEL = .*|SUBLEVEL = 118|' "$KROOT/Makefile"
