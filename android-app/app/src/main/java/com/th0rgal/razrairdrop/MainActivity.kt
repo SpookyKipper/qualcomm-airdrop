@@ -98,7 +98,6 @@ class MainActivity : ComponentActivity() {
         }
 
         AirDropIsland.ensureChannels(applicationContext)
-        ensureControlCenterShortcut()
 
         setContent {
             val useDark = isSystemInDarkTheme()
@@ -131,14 +130,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-    }
-
-    private fun ensureControlCenterShortcut() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        val prefs = getSharedPreferences("airdrop_ui", MODE_PRIVATE)
-        if (prefs.getBoolean("control_center_shortcut_requested", false)) return
-        prefs.edit().putBoolean("control_center_shortcut_requested", true).apply()
-        requestAddQuickSettingsTile()
     }
 
     private fun requestAddQuickSettingsTile() {
