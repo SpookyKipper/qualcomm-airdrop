@@ -128,6 +128,9 @@ jobs:
 
       - name: Package bundle
         env:
+          BUILD_OUT: ${{ github.workspace }}/work/out
+          KO_PATH: ${{ github.workspace }}/work/out/qca_cld3_kiwi_v2-awdl.ko
+          OWLY_PATH: ${{ github.workspace }}/work/out/owly-aarch64-musl
           APK_PATH: ${{ steps.apk.outcome == 'success' && format('{0}/apk/poco-f8-pro-airdrop.apk', github.workspace) || '' }}
         run: |
           bash scripts/build/package_annibale_bundle.sh
