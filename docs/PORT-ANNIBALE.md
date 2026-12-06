@@ -47,7 +47,7 @@ git and must stay that way. Start at §4.2 (hash re-verification), then §7.3 (`
 | `Module.symvers` assembly | **done** — `569 0 0`, see §18.1 |
 | Kernel module build | **done** — baseline + AWDL, 13/13 ABI checks, see §18.4 |
 | CI reproduction | **done** — module + `owly` + bundle on a stock runner, see §18.10 |
-| Runtime / on-device bring-up | **bundle shipped, not yet run on hardware** — see §18.6 |
+| Runtime / on-device bring-up | **procedure ready, not yet run on hardware** — see §18.6 and `docs/RUNBOOK-ANNIBALE.md` |
 
 Do **not** start from `scripts/build/build_dada_ko.sh`. That script is the Xiaomi 15
 (`dada` / `peach_v2`) port. `annibale` is `kiwi_v2`. Write a sibling script per §9.
@@ -1096,9 +1096,11 @@ therefore reports a `vermagic_match: false` failure that is *not* a build proble
 `--expected-vermagic` from `build_annibale_ko.sh`, or copy it out of
 `stock_ko_abi.txt`'s `device_vermagic` line.
 
-### 18.8 Bundle receipt
+### 18.8 Bundle receipts
 
-Assembled with `scripts/build/package_annibale_bundle.sh`:
+**Superseded — kept as provenance.** These describe the first assemblies, before `owly` was
+pinned and before `bin/awdl-snapshot` existed (13 entries). Current bundles have 14 entries; take
+the one attached to the newest green `Kernel module (annibale)` run.
 
 | | |
 |---|---|
@@ -1126,22 +1128,29 @@ Everything that decides whether the module loads — `this_module`, the three `*
 sizes, every modversion CRC, CFI externals, vermagic — is identical, and both pass 13/13.
 Compare builds by their ABI receipt, not by their file hash.
 
-`bin/owly` is not reproducible in the authoring sandbox (rustup and the musl sysroot are fetched
-over HTTPS, which that environment blocks), so it is taken from the upstream dada release:
+### `owly` provenance
 
-```
-gh release download v1.9.0 --repo DarkXonline/qualcomm-airdrop --pattern '*.zip'
-unzip -j '*.zip' bin/owly -d owly/bin
-```
+`bin/owly` is built from source by `scripts/build/build_owly.sh` from **`omdrop-owl` pinned at
+`9d4b0fe23ba0625922eb500115093a0d738da749`** with `patches/0003`–`0006` applied. The pin is
+enforced (the script fetches the commit and fails if `HEAD` does not match), so a shipped binary
+can be rebuilt from a stated revision.
 
-`bin/owly`: 12 988 168 B, `ELF 64-bit LSB executable, ARM aarch64, statically linked`,
-sha256 `c0b106ac64b2efbd0f539017e38badbabf74372870834cfcc7b2621f0456dd39`. It is the same
-`omdrop-owl` CLI (`owly`) the dada port ships, which is device-independent. The
-`kernel-module.yml` workflow builds the equivalent binary from source with
-`scripts/build/build_owly.sh`, so a CI-produced bundle has no external provenance.
+The binary is **not bit-reproducible across hosts**, and that is expected for Rust: paths and
+toolchain versions end up in the artifact. Three builds of the same source differ:
 
-`bin/owly` and the `.ko` are deliberately not committed (`.gitignore` / repo precedent);
-`poco-f8-pro-airdrop/bin/` in git holds only the shell entrypoints.
+| build | size | sha256 |
+|---|---|---|
+| GitHub runner, rust stable | 12 942 488 B | `3e6aee054732220788def52058537c355e8d18d98f11b9d7dd06ca4d715210b2` |
+| authoring sandbox, rustc 1.100.0 | 12 926 744 B | `35ed920e89340f4d0fb89c391a7377d8c4500daa30340c4ac397ab99671fe85d` |
+| DarkXonline `v1.9.0` release (earlier, imported) | 12 988 168 B | `c0b106ac64b2efbd0f539017e38badbabf74372870834cfcc7b2621f0456dd39` |
+
+Identify `owly` by *(commit, patch set, rustc version)*, not by hash — the same rule as the `.ko`
+in §18.8. An earlier local bundle used the upstream release binary directly because this sandbox
+could not fetch rustup; that is history, `build_owly.sh` now works here too.
+
+`bin/owly`, `bin/awdl-snapshot`'s output and the `.ko` are deliberately not committed
+(`.gitignore` / repo precedent); `poco-f8-pro-airdrop/bin/` in git holds only the shell
+entrypoints.
 
 ### 18.9 CI pipeline
 
@@ -1189,7 +1198,7 @@ to be fixed before it would pass, all of them real bugs in the build path rather
    12-entry bundle with no companion app. Both the path and a hard assertion in the verification
    step are fixed.
 
-Result of that run:
+Result of that run (pre-`owly`-pin, 13-entry bundle):
 
 | artifact | sha256 | size |
 |---|---|---|
@@ -1203,3 +1212,26 @@ a differently-rooted local build (§18.8).
 
 Because `owly` is compiled from source in CI (`scripts/build/build_owly.sh`), this bundle carries
 no external binary provenance, unlike the locally assembled one.
+
+### 18.11 On-device acceptance
+
+`docs/RUNBOOK-ANNIBALE.md` is the procedure to follow on the phone: baseline capture, install, then
+gates A (module loads) → B (vdevs up) → C (frames transmit) → D (real transfer) → E (teardown and
+rollback), each with expected output and abort criteria. It ships a helper alongside `airdropctl`:
+
+`bin/awdl-snapshot` writes `/sdcard/annibale_awdl_snapshot-<timestamp>.tar.gz` containing the live
+`awdl_*` parameters, the vdev state (`ip -d link`, `ip addr`, `iw dev`), a filtered dmesg, the
+`airdropctl` state/logs and `config.env` with the MAC redacted. It is read-only and changes
+nothing, so it can be run after every gate and the tarballs sent back together with the Step 0
+`annibale_collect.tar.gz`. That is enough to diagnose a failure without a second session.
+
+Two things the runbook deliberately does that are worth restating:
+
+- **Gate D starts at `--speed compatible`, not at the shipped default.** The bundle defaults to
+  `SPEED_PROFILE=max` (HT MCS-7, A-MSDU=2, `collect_us=1500`) for parity with the dada bundle, but
+  the only configuration ever observed completing a real transfer in this project's field notes was
+  `awdl_phy=0`, `awdl_rate_mbps=6`. First validation therefore runs the profile that has actually
+  been seen to work, and only then steps up through `fast` and `max`, one variable at a time.
+- **Gate B is the abort point.** If the firmware will not hold `awdlndi0` + `awdlmon0` alongside
+  `wlan0`, no amount of tuning helps and the port needs the NDI-with-firmware-peer design instead
+  (§15.1).
