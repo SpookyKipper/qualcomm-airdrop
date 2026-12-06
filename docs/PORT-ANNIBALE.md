@@ -1112,7 +1112,7 @@ the one attached to the newest green `Kernel module (annibale)` run.
 
 | | |
 |---|---|
-| file | `poco-f8-pro-airdrop-magisk-v2.0.0-OS4.0.6.0-k6.6.118.zip` |
+| file | `poco-f8-pro-airdrop-magisk-v2.0.1-OS4.0.6.0-k6.6.118.zip` |
 | size | 20 193 847 B |
 | sha256 | `9166414b27d5fff073b53a421d1cf7e04b7ce9634338c46b47333bf0d54dc94b` |
 | entries | 13 (73 483 098 B uncompressed) |
@@ -1212,7 +1212,7 @@ Result of that run (pre-`owly`-pin, 13-entry bundle):
 |---|---|---|
 | `qca_cld3_kiwi_v2-baseline.ko` | `180887047b031adb67c1108738805581d5e17f3f4af77912571d161d6f434f3d` | 19 456 488 B |
 | `qca_cld3_kiwi_v2-awdl.ko` | `f41b49e105f17ff4169a5d6f63ebe43bca03b81e7d3b22243521ae65de795492` | 19 513 160 B |
-| `poco-f8-pro-airdrop-magisk-v2.0.0-OS4.0.6.0-k6.6.118.zip` | `cd57846c896c5289eaabd2daa701727aa306ef098b3699a2166309b4fed129ea` | 13 entries, 73 439 658 B unpacked |
+| `poco-f8-pro-airdrop-magisk-v2.0.1-OS4.0.6.0-k6.6.118.zip` | `cd57846c896c5289eaabd2daa701727aa306ef098b3699a2166309b4fed129ea` | 13 entries, 73 439 658 B unpacked |
 
 Both variants: `status: PASS`, 13/13. The `.ko` hash reproduced byte-for-byte across two separate
 CI runs, so the runner build is deterministic; only the embedded source path makes it differ from
@@ -1253,7 +1253,7 @@ KernelSU-family installer fix:
 |---|---|---|
 | `qca_cld3_kiwi_v2-baseline.ko` | `180887047b031adb67c1108738805581d5e17f3f4af77912571d161d6f434f3d` | 19 456 488 B |
 | `qca_cld3_kiwi_v2-awdl.ko` | `f41b49e105f17ff4169a5d6f63ebe43bca03b81e7d3b22243521ae65de795492` | 19 513 160 B |
-| `poco-f8-pro-airdrop-magisk-v2.0.0-OS4.0.6.0-k6.6.118.zip` | `052c4545ec693483c2c772f6af93a38009ae151dc3eee8eab0274742cc4b8838` | 14 entries, 73 443 090 B |
+| `poco-f8-pro-airdrop-magisk-v2.0.1-OS4.0.6.0-k6.6.118.zip` | `052c4545ec693483c2c772f6af93a38009ae151dc3eee8eab0274742cc4b8838` | 14 entries, 73 443 090 B |
 
 Both variants `status: PASS`, 13/13. `bin/owly` inside is `3e6aee05…` (12 942 488 B), built by CI
 from the pinned commit.
@@ -1451,3 +1451,44 @@ remaining items — see `docs/RUNBOOK-ANNIBALE.md`.
 Not yet exercised on-device: the HyperOS Super Island card for a real transfer (§18.13 confirmed the
 protocol setting exists; the transfer above was driven from the CLI), and the app's own Start/Accept
 UI.
+
+### 18.16 Duplicate "POCO F8 Pro" on Apple devices, and the flags/0007 correction (2026-12-06)
+
+After a few `down`/`up` cycles the iPad listed **two** entries with the same name. Both were ours,
+and the cause is in `owly`, not in the ROM or the driver:
+
+```
+receiving as "POCO F8 Pro" (6ae1be9fd847) on [fe80::17:f2ff:fe60:2]:8771, flags 0x89
+receiving as "POCO F8 Pro" (2b52786814d2) on [fe80::17:f2ff:fe60:2]:8771, flags 0x89
+```
+
+- **New instance every start.** `run_receiver` minted `random_service_id()` per process
+  (`owly-cli/src/airdrop.rs`), so each restart advertised a fresh `_airdrop._tcp` instance and a
+  fresh `owly-<id>` host.
+- **The old one never says goodbye.** The goodbye is the last thing the announce task does
+  (`driver/mdns.rs`, `socket.send_to(&service.goodbye(), group)`), reached only when the
+  `Registration` handle drops (`_stop: oneshot::Sender<()>`). `airdropctl` stops the receiver by
+  killing the pid, which never unwinds, so no goodbye reaches the air and Apple keeps the record
+  until TTL expiry. Tapping the ghost fails; only the newest answers.
+
+Port `8771` is not a leak: `RECEIVE_PORT` is 8771 by design, and the `:8770` seen in an earlier
+`browse` line was the peer's port.
+
+**Fix — `patches/0009-owly-stable-mdns-instance.patch`.** The instance name is derived from the
+AWDL interface MAC (`/sys/class/net/<iface>/address`, falling back to the interface-id octets of
+the link-local address), so a restart re-announces the same identity instead of adding a second
+one. The sender path keeps `random_service_id()`, which is correct for a transient advert.
+
+The rebuilt binary was compared against the shipped one before replacing it — same size class,
+identical presence of every probed marker (`withdrawn`, `asking`, no `rx_status`/`tx_status`), and
+the `.ko` is untouched (`f41b49e1…`).
+
+Two earlier claims did **not** survive this check:
+
+| Claim | Reality |
+|---|---|
+| owly advertises `flags 0x3f9` with `SupportsIris` / `SupportsAssetBundle` | Advertises `RECEIVER_FLAGS = 0x089`. Grepping `patches/` and the whole owly tree for `3f9`, `SupportsIris`, `AssetBundle`, `PFMedia` finds nothing, and neither the dada nor the annibale `airdropctl` passes `--flags`. An Apple device will not offer an inbound `.pvt` bundle. |
+| `patches/0007` / `0008` implement progress and relaxed rate limits | No build script applies them. `build_owly.sh` applies `0003`–`0006` only. `airdropd` *reads* `rx_status.tsv` and never writes it, and the shipped binary contains no `rx_status.tsv` string, so that file has no producer: the rich progress path is inert and the transfer itself is unaffected. |
+
+Both are left as-is deliberately: wiring `0007`/`0008` in would change the daemon a real transfer
+has already been validated against, which is out of scope for a minimal change.

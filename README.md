@@ -24,7 +24,7 @@ This fork extends [`Th0rgal/qualcomm-airdrop`](https://github.com/Th0rgal/qualco
 - **Hardened RAM-only kernel swap:** Loads `qca_cld3_peach_v2-awdl.ko` strictly in RAM from `/data/adb/modules/xiaomi15-airdrop/` with strict preflight verification (device, kernel, stock `.ko` SHA-256, required modules, SoftAP check), opt-in boot loading, boot-loop guard, and automatic rollback to the stock Xiaomi driver on failure.
 - **Native HyperOS Super Island (`miui.focus.param` v3):** Live Accept/Decline prompts, real-time transfer progress rings, and a **Mi Share-style circular progress-ring `X` cancel button** for both sending and receiving.
 - **Bidirectional Live Photo ↔ Motion Photo (with audio):**
-  - **iPhone / iPad → Xiaomi 15:** Advertises Apple Live Photo capabilities (`flags 0x3f9`, `SupportsIris`, `SupportsAssetBundle`, `PFMediaCapabilities`), receives full `.pvt` Live Photo bundles, transcodes QuickTime `lpcm` audio to AAC LC, preserves HEVC B-frames, and saves Xiaomi Gallery-compatible `MVIMG_*.jpg` Motion Photos.
+  - **iPhone / iPad → Xiaomi 15:** The app-side conversion is complete — full `.pvt` Live Photo bundles, QuickTime `lpcm` audio transcoded to AAC LC, HEVC B-frames preserved, saved as Xiaomi Gallery-compatible `MVIMG_*.jpg` Motion Photos. **Caveat:** the receiver advertises `flags 0x89` (`RECEIVER_FLAGS`), not the Live Photo bits (`0x3f9` / `SupportsIris` / `SupportsAssetBundle`), because no patch in this tree sets them — so an Apple device will send a still rather than a bundle until that is implemented (see [`docs/PORT-ANNIBALE.md`](docs/PORT-ANNIBALE.md) §18.16).
   - **Xiaomi 15 → iPhone / iPad:** Splits `MVIMG_*.jpg` Motion Photos into `.pvt` bundles with Apple `MakerNote` UUIDs, QuickTime `.MOV` (`mebx` `still-image-time` + native Apple QuickTime v2 `lpcm` audio), and `metadata.plist` — with both a global Settings toggle and a per-share **Send as Live Photo** checkbox.
 - **Transfer History & Active Cancel:** Persistent history screen with thumbnails (via MediaStore ownership handoff, no broad storage permissions), open/folder actions, and a one-tap Cancel button on in-flight transfers.
 - **Live Speed Profiles:** Switch between `max` (HT MCS7 65 Mbps + A-MSDU), `fast` (HT MCS4 39 Mbps + A-MSDU), and `compatible` (OFDM 6 Mbps) on the fly.
@@ -91,7 +91,7 @@ Inspect the patches directly:
 
 > The prebuilt `qca_cld3_kiwi_v2-awdl.ko` is ABI-matched to `OS4.0.6.0.XPKMIXM` + kernel `6.6.118`. `airdropctl` re-verifies the stock driver SHA-256 before swapping and refuses to load if your ROM differs.
 
-1. Flash `poco-f8-pro-airdrop-magisk-v2.0.0-OS4.0.6.0-k6.6.118.zip` in **SukiSU / KernelSU** (or Magisk) and install the bundled companion APK.
+1. Flash `poco-f8-pro-airdrop-magisk-v2.0.1-OS4.0.6.0-k6.6.118.zip` in **SukiSU / KernelSU** (or Magisk) and install the bundled companion APK.
 2. Gain root (the module installs no boot hooks, so nothing is loaded yet).
 3. Start AirDrop from the app, the **control-center tile**, or the CLI:
 

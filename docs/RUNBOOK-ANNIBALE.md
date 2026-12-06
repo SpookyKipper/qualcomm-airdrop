@@ -63,7 +63,7 @@ falls back to a plain notification and the Super Island path cannot be judged on
 
 ## Step 1 — install
 
-Flash `poco-f8-pro-airdrop-magisk-v2.0.0-OS4.0.6.0-k6.6.118.zip` from the root manager
+Flash `poco-f8-pro-airdrop-magisk-v2.0.1-OS4.0.6.0-k6.6.118.zip` from the root manager
 (Modules → Install from storage). This is the supported path on **SukiSU Nova**, which unpacks the
 zip and runs `customize.sh` itself — it never executes `META-INF/update-binary`. The zip is also
 Magisk-flashable, but the KernelSU layout is what this bundle targets (`/data/adb/ksu/bin` on
@@ -111,8 +111,8 @@ not next to it. So a plain unzip works, and is the path to use when your root is
 solution with no `ksud`/`magisk` and no `/data/adb`:
 
 ```sh
-adb push poco-f8-pro-airdrop-magisk-v2.0.0-OS4.0.6.0-k6.6.118.zip /data/local/tmp/
-su -c 'mkdir -p /data/local/tmp/airdrop && cd /data/local/tmp/airdrop && unzip -o /data/local/tmp/poco-f8-pro-airdrop-magisk-v2.0.0-OS4.0.6.0-k6.6.118.zip'
+adb push poco-f8-pro-airdrop-magisk-v2.0.1-OS4.0.6.0-k6.6.118.zip /data/local/tmp/
+su -c 'mkdir -p /data/local/tmp/airdrop && cd /data/local/tmp/airdrop && unzip -o /data/local/tmp/poco-f8-pro-airdrop-magisk-v2.0.1-OS4.0.6.0-k6.6.118.zip'
 su -c 'chmod 0755 /data/local/tmp/airdrop/bin/*'
 su -c 'sh /data/local/tmp/airdrop/bin/airdropctl preflight'
 ```
