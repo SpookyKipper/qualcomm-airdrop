@@ -1,0 +1,103 @@
+name: Android app
+
+# Builds the shared companion APK (com.th0rgal.razrairdrop) for both device ports.
+# The kernel module is not built here: it needs clang r510928 plus the Xiaomi trees
+# and is documented in scripts/build/build_annibale_ko.sh / docs/PORT-ANNIBALE.md.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'android-app/**'
+      - '.github/workflows/android-app.yml'
+  pull_request:
+    paths:
+      - 'android-app/**'
+      - '.github/workflows/android-app.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: assembleDebug + assembleRelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install platform 35 and build-tools 35.0.0
+        run: |
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "platform-tools" >/dev/null
+          echo "ANDROID_HOME=${ANDROID_HOME:-$ANDROID_SDK_ROOT}" >> "$GITHUB_ENV"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      # release is signed with the debug keystore, so keep that key stable between runs
+      # or every build produces a different signer and upgrades fail with
+      # UPDATE_INCOMPATIBLE (the module uninstalls first, losing app settings/history).
+      - name: Restore debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: android-debug-keystore-${{ github.repository }}
+          restore-keys: |
+            android-debug-keystore-
+
+      - name: Build
+        working-directory: android-app
+        run: |
+          gradle --no-daemon --stacktrace \
+            -Porg.gradle.jvmargs=-Xmx3g \
+            assembleDebug assembleRelease
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p dist
+          cp android-app/app/build/outputs/apk/debug/app-debug.apk dist/razrairdrop-debug.apk
+          if [ -f android-app/app/build/outputs/apk/release/app-release.apk ]; then
+            cp android-app/app/build/outputs/apk/release/app-release.apk dist/razrairdrop-release.apk
+          fi
+          cd dist && sha256sum *.apk | tee SHA256SUMS.txt
+          {
+            echo '### Companion APK'
+            echo
+            echo '| file | size | sha256 |'
+            echo '|---|---|---|'
+            for f in *.apk; do
+              printf '| %s | %s B | `%s` |\n' "$f" "$(stat -c%s "$f")" "$(sha256sum "$f" | cut -d' ' -f1)"
+            done
+            echo
+            echo "_Signed with the CI debug key; the module takes the stock Wi-Fi driver path unchanged._"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify APK
+        run: |
+          BT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0"
+          "$BT/aapt2" dump badging dist/razrairdrop-release.apk | head -5
+          "$BT/apksigner" verify --print-certs dist/razrairdrop-release.apk | head -5
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: airdrop-apk
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
