@@ -296,6 +296,55 @@ su -c 'timeout 3 cat /sys/module/qca_cld3_kiwi_v2/parameters/awdl_status; echo r
   Reboot: nothing is written to `/boot`, `/vendor` or `/system`, so a reboot always restores the
   stock driver. Then `airdropctl load` again and send the `dmesg` tail.
 
+## Upgrade test — 2.0.1 → 2.0.2 (do this once, in order)
+
+2.0.1 shipped a broken installer: it wrote the `/data/adb/ksu/bin/airdropctl` shim through a
+symlink left by 2.0.0, overwriting `bin/airdropctl` with the shim so every command exec'd itself
+and hung. 2.0.2 fixes the installer, makes the shim refuse to exec itself, and **repairs the
+damaged copy in place**, so this upgrade needs no reboot.
+
+**1. Flash 2.0.2** and watch for `- Repaired the live airdropctl` in the install log.
+
+**2. The CLI answers again** (this is the whole point of the upgrade):
+
+```sh
+MOD=/data/adb/modules/poco-f8-pro-airdrop
+su -c "ls -l /data/adb/ksu/bin/airdropctl"        # regular file, not a symlink
+su -c "$MOD/bin/airdropctl status"                # JSON within a second, not a hang
+```
+
+**3. Driver and radio still load** (Gate A regression):
+
+```sh
+su -c "$MOD/bin/airdropctl preflight"             # Preflight OK: ...
+su -c "$MOD/bin/airdropctl load"                  # Loaded ... in RAM
+su -c "$MOD/bin/airdropctl up ask"                # discoverable:true, mon=awdlmon0
+```
+
+Wi-Fi drops and restores during `load`; that is expected.
+
+**4. The new fix — the mDNS instance no longer changes.** This is what 2.0.2 actually adds:
+
+```sh
+grep 'receiving as' /data/local/tmp/awdl/receive.log        # note the id in (....)
+su -c "$MOD/bin/airdropctl down"
+su -c "$MOD/bin/airdropctl up ask"
+grep 'receiving as' /data/local/tmp/awdl/receive.log
+```
+
+Both lines must show the **same** id, and it should be the interface MAC in hex
+(`0217f2600002`). On 2.0.1 it was random per start, which is what left a second
+"POCO F8 Pro" on Apple devices.
+
+**5. One entry on the iPad.** Toggle the iPad's Wi-Fi off/on once to flush records left by
+earlier restarts, then look at AirDrop: exactly one `POCO F8 Pro`.
+
+**6. Transfer still works** — have the iPad send a small file and confirm it lands in
+`/sdcard/Download/AirDrop/`. This is the regression check for the `owly` swap; the kernel module
+is byte-identical to 2.0.0/2.0.1 (`f41b49e1…`), so anything broken here is `owly`.
+
+Finish with `su -c "$MOD/bin/awdl-snapshot"` and keep the tarball.
+
 ## What to send back
 
 After each gate, run `sh $MOD/bin/awdl-snapshot` and keep the tarball. Together with the Step 0
