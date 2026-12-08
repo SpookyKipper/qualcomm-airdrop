@@ -719,30 +719,8 @@ private fun AirDropSettingsScreen(
                             }
                         }
 
-                        // AWDL Channel picker
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "AWDL Social Channel",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.fgMuted,
-                            )
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                listOf(
-                                    6 to "Ch 6 (2.4 GHz · best coexistence)",
-                                ).forEach { (ch, label) ->
-                                    FilterChip(
-                                        selected = channelInput == ch,
-                                        onClick = { channelInput = ch; configDirty = true },
-                                        label = { Text(label, fontSize = 12.sp) },
-                                    )
-                                }
-                            }
-                        }
-
+                        // Channel is fixed to 2.4 GHz Ch 6 (0001 coexistence design); no picker.
+                        
                         // Search window: how long a scan waits for a peer to answer
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
