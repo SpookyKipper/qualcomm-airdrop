@@ -372,6 +372,13 @@ private fun AirDropSettingsScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            if (state.vpnActive) {
+                                Text(
+                                    text = "VPN active \u00b7 if your Apple device can't see this phone, turn the VPN off",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.fgMuted,
+                                )
+                            }
                         }
 
                         if (busy) {

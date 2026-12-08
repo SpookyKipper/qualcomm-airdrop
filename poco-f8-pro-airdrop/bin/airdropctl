@@ -249,7 +249,9 @@ vpn_active() {
 }
 
 vpn_warn() {
+  [ -n "$VPN_WARNED" ] && return 0
   if vpn_active; then
+    VPN_WARNED=1
     echo "warning: a VPN is active. mDNS is pinned to the AWDL interface so discovery should still work; if the peer never appears, turn the VPN off - advisory routing rules can still override the pin." >&2
   fi
 }
@@ -1174,6 +1176,9 @@ emit_state_json() {
   printf '"receive_pid":%s,' "${rx_pid:-0}"
   printf '"daemon_running":%s,' "$dm_run"
   printf '"discoverable":%s,' "$disc"
+  vpn=false
+  if vpn_active; then vpn=true; fi
+  printf '"vpn":%s,' "$vpn"
   printf '"mode":"%s",' "$(json_escape "$RECEIVE_MODE")"
   printf '"preferred_mode":"%s",' "$(json_escape "$PREFERRED_MODE")"
   printf '"device_name":"%s",' "$(json_escape "$DEVICE_NAME")"
