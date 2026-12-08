@@ -16,7 +16,8 @@ sed -i 's/\r$//' \
   "$REPO_ROOT/patches/0004-omdrop-owl-android-standalone.patch" \
   "$REPO_ROOT/patches/0005-owly-mdns-periodic-reannounce.patch" \
   "$REPO_ROOT/patches/0006-owly-upload-speed-watchdog.patch" \
-  "$REPO_ROOT/patches/0009-owly-stable-mdns-instance.patch"
+  "$REPO_ROOT/patches/0009-owly-stable-mdns-instance.patch" \
+  "$REPO_ROOT/patches/0010-owly-mdns-bind-to-interface.patch"
 
 WORK_DIR="$WORK_DIR" \
 OUT_DIR="$OUT_DIR" \

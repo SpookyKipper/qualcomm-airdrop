@@ -248,6 +248,12 @@ vpn_active() {
   return 1
 }
 
+vpn_warn() {
+  if vpn_active; then
+    echo "warning: a VPN is active. mDNS is pinned to the AWDL interface so discovery should still work; if the peer never appears, turn the VPN off - advisory routing rules can still override the pin." >&2
+  fi
+}
+
 notify_app_state() {
   _st="$(cat "$STATE_FILE" 2>/dev/null)"
   am broadcast -a com.th0rgal.razrairdrop.ACTION_STATE_CHANGED \
@@ -298,9 +304,7 @@ preflight() {
   if is_softap_active; then
     set_error "Wi-Fi Hotspot is active - turn off Hotspot first"; return 1
   fi
-  if vpn_active; then
-    set_error "A VPN is active - turn it off first (it routes mDNS into the tunnel and AirDrop discovery fails silently)"; return 1
-  fi
+  vpn_warn
   return 0
 }
 
@@ -552,9 +556,8 @@ radio_up() {
     return 1
   fi
 
-  if ! is_awdl_enabled && vpn_active; then
-    set_error "A VPN is active — turn it off to use AirDrop (mDNS is routed into the tunnel)"
-    return 1
+  if ! is_awdl_enabled; then
+    vpn_warn
   fi
 
   if ! is_driver_loaded; then
