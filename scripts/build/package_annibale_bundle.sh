@@ -13,6 +13,10 @@ OWLY_PATH="${OWLY_PATH:-$BUILD_OUT/owly-aarch64-musl}"
 APK_PATH="${APK_PATH:-$BUILD_OUT/poco-f8-pro-airdrop.apk}"
 
 VERSION="$(grep -E '^version=' "$MOD_SRC/module.prop" | head -n1 | cut -d= -f2)"
+if [[ -z "$VERSION" ]]; then
+  echo "ERROR: $MOD_SRC/module.prop has no version= line (empty or truncated file)" >&2
+  exit 1
+fi
 OUT_ZIP="${OUT_ZIP:-$BUILD_OUT/poco-f8-pro-airdrop-magisk-v${VERSION}.zip}"
 
 if [[ ! -f "$KO_PATH" ]]; then
