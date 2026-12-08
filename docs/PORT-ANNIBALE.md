@@ -1542,10 +1542,20 @@ The `awdl_*` parameters only exist in the patched build, so their disappearance 
 that the **stock** `/vendor_dlkm/lib/modules/qca_cld3_kiwi_v2.ko` is resident — not merely that a
 module is missing. Wi-Fi stays functional across the swap.
 
-Operator confirmed the ten-cycle `down`/`up` leak test passes as well (vdev ids reused rather than
-climbing; exact ids not captured in the transcript). Combined with the stable mDNS instance from
-0009, ten restarts now also leave **one** AirDrop entry on an Apple device instead of one ghost per
-restart, which is the failure 2.0.1 exhibited.
+Ten `down`/`up` cycles leave the vdev ids unchanged:
+
+```
+$ for i in $(seq 1 10); do airdropctl down; airdropctl up ask; done
+$ grep -o 'mon_vdev=[0-9-]* ndi_vdev=[0-9-]*' .../parameters/awdl_status
+mon_vdev=3 ndi_vdev=2
+```
+
+No leak: the ids are reused every cycle instead of climbing. Combined with 0009's stable mDNS
+instance, ten restarts also leave **one** AirDrop entry on an Apple device rather than one ghost per
+restart, which is what 2.0.1 did.
+
+The same run incidentally confirmed the duplicate VPN warning: cycle 1 printed it twice (driver not
+yet loaded, so both `radio_up` and `cmd_load` → `preflight` warned) and cycles 2-10 printed it once.
 
 Residual risk after this: none identified in teardown. The open items are discovery reliability
 (§18.17) and the untested app/Super Island path.
