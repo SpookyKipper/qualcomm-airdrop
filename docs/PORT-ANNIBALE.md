@@ -1523,3 +1523,29 @@ rotates the AWDL MAC per session, so a changed MAC is not evidence of a differen
 
 A MAC-swap A/B (`set-config --mac …03`) was also run to test the stale-cache theory; the iPad
 still saw nothing, which cleared 0009 of suspicion before the VPN cause was found.
+
+### 18.18 Gate E passes on 2.0.4: teardown and rollback (2026-12-08)
+
+The rollback path matters more than the transfer on a locked-bootloader device, because it is the
+only way back to stock without touching a partition. Verified on hardware:
+
+```
+$ airdropctl down      -> enabled=0 mon=none up=0 mon_vdev=-1 ndi_vdev=-1
+$ airdropctl unload    -> "Stock Wi-Fi driver restored"
+$ airdropctl status    -> driver_loaded:false
+$ cat /sys/module/qca_cld3_kiwi_v2/parameters/awdl_status
+cat: /sys/module/qca_cld3_kiwi_v2/parameters/awdl_status: No such file or directory
+$ ping -c 5 1.1.1.1    -> replies
+```
+
+The `awdl_*` parameters only exist in the patched build, so their disappearance is positive evidence
+that the **stock** `/vendor_dlkm/lib/modules/qca_cld3_kiwi_v2.ko` is resident — not merely that a
+module is missing. Wi-Fi stays functional across the swap.
+
+Operator confirmed the ten-cycle `down`/`up` leak test passes as well (vdev ids reused rather than
+climbing; exact ids not captured in the transcript). Combined with the stable mDNS instance from
+0009, ten restarts now also leave **one** AirDrop entry on an Apple device instead of one ghost per
+restart, which is the failure 2.0.1 exhibited.
+
+Residual risk after this: none identified in teardown. The open items are discovery reliability
+(§18.17) and the untested app/Super Island path.
