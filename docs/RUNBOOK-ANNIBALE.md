@@ -21,7 +21,7 @@ artifacts are for a different build and the preflight will refuse anyway.
 - **No active VPN.** Any VPN that installs a default route — Tailscale, WireGuard, a corporate
   profile — silently breaks discovery. Confirmed on hardware: with Tailscale up the iPad reported
   "no people found nearby" and `browse` timed out, and turning Tailscale off fixed it with nothing
-  else changed.
+  else changed. 2.0.3 `preflight` and `up` refuse to start while one is detected.
 - A Mac or iPhone to transfer to, plus `adb` on a PC to pull evidence.
 - `$MOD` below means `/data/adb/modules/poco-f8-pro-airdrop`. Run everything as root.
 

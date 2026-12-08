@@ -232,6 +232,22 @@ is_softap_active() {
   return 1
 }
 
+vpn_active() {
+  # A default-route VPN pulls mDNS into the tunnel while AWDL peer frames, which
+  # are handled below the IP stack, keep working - discovery fails asymmetrically.
+  for _if in $(ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | cut -d@ -f1); do
+    case "$_if" in
+      tun[0-9]*|ppp[0-9]*|wg[0-9]*|tailscale[0-9]*)
+        if ip link show dev "$_if" 2>/dev/null | grep -qE '[<,]UP[,>]'; then
+          return 0
+        fi
+        ;;
+    esac
+  done
+  ip -4 route show table all 2>/dev/null | grep -qE 'dev (tun|ppp|wg|tailscale)' && return 0
+  return 1
+}
+
 notify_app_state() {
   _st="$(cat "$STATE_FILE" 2>/dev/null)"
   am broadcast -a com.th0rgal.razrairdrop.ACTION_STATE_CHANGED \
@@ -281,6 +297,9 @@ preflight() {
   done
   if is_softap_active; then
     set_error "Wi-Fi Hotspot is active - turn off Hotspot first"; return 1
+  fi
+  if vpn_active; then
+    set_error "A VPN is active - turn it off first (it routes mDNS into the tunnel and AirDrop discovery fails silently)"; return 1
   fi
   return 0
 }
@@ -530,6 +549,11 @@ radio_up() {
 
   if ! is_awdl_enabled && is_softap_active; then
     set_error "Wi-Fi Hotspot is active — turn off Hotspot to use AirDrop"
+    return 1
+  fi
+
+  if ! is_awdl_enabled && vpn_active; then
+    set_error "A VPN is active — turn it off to use AirDrop (mDNS is routed into the tunnel)"
     return 1
   fi
 
