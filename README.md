@@ -153,6 +153,7 @@ See [`docs/NOTES.md`](docs/NOTES.md) and [`docs/AWDL-SPEC.md`](docs/AWDL-SPEC.md
 
 - **Fixed-channel discovery latency:** Announces on a single configured channel (Ch 6 / 44 / 149) rather than dynamically hopping the peer's AWDL channel sequence, so initial discovery can take a few seconds.
 - **No simultaneous SoftAP hotspot:** WCN7851 cannot run SoftAP and the AWDL monitor vdev concurrently.
+- **No active VPN while using AirDrop:** Tailscale, WireGuard and similar default-route VPNs break discovery — AWDL peer frames still arrive (they are handled at the monitor layer), but mDNS rides the normal IP stack and gets routed into the tunnel, so the peer never appears. Turn the VPN off for transfers.
 - **Kernel/ROM coupling:** Because `qca_cld3_peach_v2-awdl.ko` / `qca_cld3_kiwi_v2-awdl.ko` are out-of-tree kernel modules, they must be rebuilt after ROM or kernel OTA updates.
 - **POCO F8 Pro only:** the monitor-vdev coexistence patch accepts the `PEACH` and `KIWI` target types; other WCN7851 devices need their own target-type entry (see `patches/annibale/0002`).
 - **No boot-time AirDrop on `annibale`:** root is per-session, so the receiver cannot be armed automatically after a reboot.

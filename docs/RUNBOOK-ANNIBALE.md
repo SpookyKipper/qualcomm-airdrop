@@ -18,6 +18,10 @@ artifacts are for a different build and the preflight will refuse anyway.
   the module is not expected to survive a reboot.
 - Wi-Fi **on**, Hotspot **off** (SoftAP and the AWDL monitor vdev are mutually exclusive in this
   firmware family; the bundle refuses to start rather than fight it).
+- **No active VPN.** Any VPN that installs a default route — Tailscale, WireGuard, a corporate
+  profile — silently breaks discovery. Confirmed on hardware: with Tailscale up the iPad reported
+  "no people found nearby" and `browse` timed out, and turning Tailscale off fixed it with nothing
+  else changed.
 - A Mac or iPhone to transfer to, plus `adb` on a PC to pull evidence.
 - `$MOD` below means `/data/adb/modules/poco-f8-pro-airdrop`. Run everything as root.
 
