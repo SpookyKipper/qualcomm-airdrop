@@ -47,7 +47,7 @@ git and must stay that way. Start at §4.2 (hash re-verification), then §7.3 (`
 | `Module.symvers` assembly | **done** — `569 0 0`, see §18.1 |
 | Kernel module build | **done** — baseline + AWDL, 13/13 ABI checks, see §18.4 |
 | CI reproduction | **done** — module + `owly` + bundle on a stock runner, see §18.10 |
-| Runtime / on-device bring-up | **works on hardware** — iPad→phone AirDrop transfer verified, §18.15 |
+| Runtime / on-device bring-up | **works on hardware** — iPad→phone AirDrop transfer verified on 2.0.0 (§18.15) and again on 2.0.2 (§18.17) |
 
 Do **not** start from `scripts/build/build_dada_ko.sh`. That script is the Xiaomi 15
 (`dada` / `peach_v2`) port. `annibale` is `kiwi_v2`. Write a sibling script per §9.
@@ -1492,3 +1492,34 @@ Two earlier claims did **not** survive this check:
 
 Both are left as-is deliberately: wiring `0007`/`0008` in would change the daemon a real transfer
 has already been validated against, which is out of scope for a minimal change.
+
+### 18.17 2.0.2 verified on hardware, and the VPN trap (2026-12-08)
+
+Re-ran the upgrade path end to end on the phone after the 2.0.1 installer regression (§18.16
+covered the mDNS ghosts, not the installer). Sequence and result:
+
+| Check | Result |
+|---|---|
+| Installer wrote the shim without clobbering the CLI | pass — `/data/adb/ksu/bin/airdropctl` is a 408 B regular file; the live CLI is the real 39 984 B script |
+| `airdropctl status` returns | pass — JSON, no hang |
+| Gate A (`preflight`, `load`) | pass |
+| `up ask` | pass — `mon=awdlmon0 up=1 mon_vdev=3 ndi_vdev=2 freq=2437` |
+| Instance id stable across `down`/`up` | **pass** — `receiving as "POCO F8 Pro" (0217f2600002)` both times (0009 works) |
+| Real transfer after the `owly` swap | **pass** — file sent, received intact |
+
+Two diagnostics from this round are worth keeping, because both look like a dead port:
+
+**A VPN silently kills discovery.** With Tailscale active the iPad reported "no people found
+nearby" and `browse` timed out, *while* `awdl_status` showed `tx_acc` climbing (4329 → 4534 in
+8 s, `tx_drop=0`) and `standalone.log` kept listing both AWDL peers at −35 / −54 dBm. That
+split is the signature: AWDL peer discovery happens at the monitor/radiotap layer, below the IP
+stack, so it survives; mDNS is an ordinary UDP socket to `224.0.0.251` and gets pulled into the
+VPN's default route. `seen by` stayed at 0 the whole time. Turning Tailscale off fixed it with
+nothing else changed.
+
+**Two AWDL peers is normal.** This session saw `62:bc:87:32:bd:20` (advertising a UUID name) and
+`5e:ee:cb:bf:3d:72` (nameless), neither matching the `72:31:04:21:af:72` from §18.15 — Apple
+rotates the AWDL MAC per session, so a changed MAC is not evidence of a different device.
+
+A MAC-swap A/B (`set-config --mac …03`) was also run to test the stale-cache theory; the iPad
+still saw nothing, which cleared 0009 of suspicion before the VPN cause was found.
