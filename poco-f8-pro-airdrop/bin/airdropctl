@@ -122,6 +122,9 @@ RESTORE_ON_OFF="0"
 # Note: A-MSDU aggregation needs an HT/VHT PHY - legacy OFDM PPDUs cannot carry the
 # ~7.9 KB aggregated MPDUs, which is why "OFDM 24 + A-MSDU" broke sending.
 SPEED_PROFILE="max"
+# Searching: pause the station so the monitor owns the radio (see docs 18.19).
+SEARCH_SECONDS="5"
+SEARCH_WIFI_OFF="1"
 
 normalize_channel() {
   case "$AWDL_CHANNEL" in
@@ -157,6 +160,8 @@ save_config() {
     printf 'AUTO_START=%s\n' "$(shell_quote "$AUTO_START")"
     printf 'RESTORE_ON_OFF=%s\n' "$(shell_quote "$RESTORE_ON_OFF")"
     printf 'SPEED_PROFILE=%s\n' "$(shell_quote "$SPEED_PROFILE")"
+    printf 'SEARCH_SECONDS=%s\n' "$(shell_quote "$SEARCH_SECONDS")"
+    printf 'SEARCH_WIFI_OFF=%s\n' "$(shell_quote "$SEARCH_WIFI_OFF")"
   } > "$tmp"
   mv -f "$tmp" "$CFG_FILE"
   chmod 0600 "$CFG_FILE" 2>/dev/null || true
@@ -230,6 +235,31 @@ is_softap_active() {
     return 0
   fi
   return 1
+}
+
+clamp_search_secs() {
+  _s="$1"
+  case "$_s" in ''|*[!0-9]*) _s="$SEARCH_SECONDS" ;; esac
+  [ "$_s" -lt 1 ] && _s=1
+  [ "$_s" -gt 30 ] && _s=30
+  printf '%s' "$_s"
+}
+
+wifi_suspend_for_search() {
+  SEARCH_WIFI_RESTORE=""
+  [ "$SEARCH_WIFI_OFF" = "1" ] || return 0
+  _w="$(settings get global wifi_on 2>/dev/null)"
+  [ "$_w" = "1" ] || return 0
+  SEARCH_WIFI_RESTORE="1"
+  echo "Wi-Fi paused for the search; it comes back when this finishes." >&2
+  svc wifi disable >/dev/null 2>&1 || true
+  sleep 2
+}
+
+wifi_resume_after_search() {
+  [ "$SEARCH_WIFI_RESTORE" = "1" ] || return 0
+  SEARCH_WIFI_RESTORE=""
+  svc wifi enable >/dev/null 2>&1 || true
 }
 
 vpn_active() {
@@ -558,10 +588,6 @@ radio_up() {
     return 1
   fi
 
-  if ! is_awdl_enabled; then
-    vpn_warn
-  fi
-
   if ! is_driver_loaded; then
     cmd_load || return 1
   fi
@@ -812,6 +838,14 @@ cmd_set_config() {
         apply_speed_profile
         shift 2
         ;;
+      --search-seconds)
+        SEARCH_SECONDS="$(clamp_search_secs "${2:-5}")"
+        shift 2
+        ;;
+      --search-wifi-off)
+        case "${2:-1}" in 1) SEARCH_WIFI_OFF=1 ;; *) SEARCH_WIFI_OFF=0 ;; esac
+        shift 2
+        ;;
       *)
         shift
         ;;
@@ -851,7 +885,8 @@ cmd_release_radio() {
 }
 
 cmd_browse() {
-  secs="${1:-5}"
+  secs="$(clamp_search_secs "${1:-$SEARCH_SECONDS}")"
+  vpn_warn
   ephemeral=0
   if ! read_pid "$RUN_DIR/standalone.pid" >/dev/null; then
     ephemeral=1
@@ -865,9 +900,12 @@ cmd_browse() {
   fi
 
   out_file="$RUN_DIR/browse.out.$$"
+  trap 'wifi_resume_after_search' EXIT INT TERM
+  wifi_suspend_for_search
   HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" \
     "$OWLY_BIN" browse --iface awdl0 --name "$DEVICE_NAME" --no-ble --seconds "$secs" \
     > "$out_file" 2>&1 || true
+  wifi_resume_after_search
 
   # Fix #5: scan browse output for "name=Some("<Name>")" + "mac=<MAC>" entries
   # and record them into peer_names.tsv so emit_peers_json can show human names.
@@ -917,7 +955,8 @@ cmd_send() {
   target_name=""
   target_mac=""
   target_url=""
-  secs="30"
+  secs="$SEARCH_SECONDS"
+  vpn_warn
 
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -941,6 +980,8 @@ cmd_send() {
       *) break ;;
     esac
   done
+
+  secs="$(clamp_search_secs "$secs")"
 
   if [ -z "$target_url" ]; then
     if [ "$#" -eq 0 ]; then
@@ -970,6 +1011,10 @@ cmd_send() {
   rm -f "$RUN_DIR/send.cancelled"
   out_file="$RUN_DIR/send.out.$$"
   rc=0
+  if [ -z "$target_mac" ]; then
+    trap 'wifi_resume_after_search' EXIT INT TERM
+    wifi_suspend_for_search
+  fi
   if [ -n "$target_url" ]; then
     if [ -n "$target_mac" ]; then
       HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" \
@@ -997,6 +1042,7 @@ cmd_send() {
   echo "$spid" > "$RUN_DIR/send.pid"
   wait "$spid" || rc=$?
   rm -f "$RUN_DIR/send.pid"
+  wifi_resume_after_search
 
   output="$(cat "$out_file" 2>/dev/null)"
   rm -f "$out_file"
@@ -1191,6 +1237,8 @@ emit_state_json() {
   printf '"restore_on_off":%s,' "$([ "$RESTORE_ON_OFF" = "1" ] && echo true || echo false)"
   printf '"boot_service":false,'
   printf '"speed_profile":"%s",' "$(json_escape "$SPEED_PROFILE")"
+  printf '"search_seconds":%s,' "$SEARCH_SECONDS"
+  printf '"search_wifi_off":%s,' "$SEARCH_WIFI_OFF"
   printf '"pending_request":"%s",' "$(json_escape "$pending")"
   printf '"last_error":"%s",' "$(json_escape "$last_err")"
   printf '"peers":'

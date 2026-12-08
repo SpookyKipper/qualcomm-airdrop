@@ -1559,3 +1559,28 @@ yet loaded, so both `radio_up` and `cmd_load` → `preflight` warned) and cycles
 
 Residual risk after this: none identified in teardown. The open items are discovery reliability
 (§18.17) and the untested app/Super Island path.
+
+### 18.19 Why outbound discovery needed Wi-Fi off (2026-12-08)
+
+The last open defect was one-directional: iPad -> phone worked every time, phone -> iPad needed `browse`
+to get lucky. On hardware the variable turned out to be the **station association itself**:
+
+| Condition | `browse` success |
+|---|---|
+| Wi-Fi associated, VPN on | ~hit or miss |
+| Wi-Fi associated, VPN off | hit or miss |
+| **Wi-Fi down, VPN off** | **100%** (3 s window is already enough) |
+
+Mechanism, consistent with everything observed earlier: the peer's mDNS *queries* reach us (they are
+sent liberally, and `seen by [fe80::...%120]:59272` shows an ephemeral source port - a legacy unicast
+query we answer), so the iPad always discovered us. Its *announcements* are narrow timed bursts, and
+while the monitor vdev shares the radio with an associated station they are missed. Disassociate and
+the monitor owns the radio.
+
+Hence 2.0.6 pauses Wi-Fi for the search window (`browse`, and `send` when it must resolve a name) and
+restores it afterwards via `trap`, so an interrupt cannot leave the radio down. `--search-wifi-off 0`
+opts out. Receiving is untouched: it works with Wi-Fi and a VPN up, and the VPN warning now only
+appears on the search path.
+
+Practical consequence for the CLI: `send --mac` needs no search, so it never pauses Wi-Fi; `send
+--to <name>` does.

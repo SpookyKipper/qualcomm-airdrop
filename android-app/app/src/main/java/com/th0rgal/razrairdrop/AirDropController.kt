@@ -83,6 +83,7 @@ data class AirDropState(
     val daemonRunning: Boolean = false,
     val discoverable: Boolean = false,
     val vpnActive: Boolean = false,
+    val searchSeconds: Int = 5,
     val mode: ReceiveMode = ReceiveMode.OFF,
     val preferredMode: ReceiveMode = ReceiveMode.ASK,
     val deviceName: String = DEFAULT_AIRDROP_DEVICE_NAME,
@@ -252,6 +253,7 @@ object AirDropController {
         downloadDir: String,
         channel: Int,
         speedProfile: String = "max",
+        searchSeconds: Int = 5,
         autoStart: Boolean,
         restoreOnOff: Boolean = false,
         context: Context? = null,
@@ -262,6 +264,7 @@ object AirDropController {
             append(" --dir ").append(shellQuote(downloadDir.trim().ifBlank { "/sdcard/Download/AirDrop" }))
             append(" --channel ").append(channel)
             append(" --speed ").append(shellQuote(speedProfile))
+            append(" --search-seconds ").append(searchSeconds.coerceIn(1, 30))
             append(" --auto-start ").append(if (autoStart) "1" else "0")
             append(" --restore-on-off ").append(if (restoreOnOff) "1" else "0")
         }
@@ -521,6 +524,7 @@ object AirDropController {
             daemonRunning = obj.optBoolean("daemon_running", false),
             discoverable = obj.optBoolean("discoverable", false),
             vpnActive = obj.optBoolean("vpn", false),
+            searchSeconds = obj.optInt("search_seconds", 5),
             mode = ReceiveMode.fromWire(obj.optString("mode", "off")),
             preferredMode = ReceiveMode.fromWire(obj.optString("preferred_mode", "ask")),
             deviceName = obj.optString("device_name", DEFAULT_AIRDROP_DEVICE_NAME),

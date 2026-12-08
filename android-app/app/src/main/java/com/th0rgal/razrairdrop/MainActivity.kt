@@ -175,6 +175,7 @@ private fun AirDropSettingsScreen(
     var dirInput by remember { mutableStateOf(state.downloadDir) }
     var dirDisplayInput by remember { mutableStateOf(formatFriendlyStoragePath(state.downloadDir)) }
     var channelInput by remember { mutableIntStateOf(state.channel) }
+    var searchInput by remember { mutableIntStateOf(state.searchSeconds) }
     var speedInput by remember { mutableStateOf(state.speedProfile) }
     var autoStartInput by remember { mutableStateOf(state.autoStart) }
     var restoreOnOffInput by remember { mutableStateOf(state.restoreOnOff) }
@@ -191,6 +192,7 @@ private fun AirDropSettingsScreen(
             dirInput = s.downloadDir
             dirDisplayInput = formatFriendlyStoragePath(s.downloadDir)
             channelInput = s.channel
+            searchInput = s.searchSeconds
             speedInput = s.speedProfile
             autoStartInput = s.autoStart
             restoreOnOffInput = s.restoreOnOff
@@ -563,7 +565,7 @@ private fun AirDropSettingsScreen(
                             scope.launch {
                                 scanning = true
                                 feedback = null
-                                val (found, err) = AirDropController.browse(5)
+                                val (found, err) = AirDropController.browse(searchInput)
                                 scannedPeers = found
                                 if (err != null) feedback = err
                                 applyState(AirDropController.getStatus(), syncInputs = false)
@@ -730,14 +732,34 @@ private fun AirDropSettingsScreen(
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 listOf(
-                                    44 to "Ch 44 (5 GHz · Fast · Europe/Global)",
-                                    6 to "Ch 6 (2.4 GHz · Best Wi-Fi coexist)",
-                                    149 to "Ch 149 (5 GHz · US/FCC only)",
+                                    6 to "Ch 6 (2.4 GHz · best coexistence)",
                                 ).forEach { (ch, label) ->
                                     FilterChip(
                                         selected = channelInput == ch,
                                         onClick = { channelInput = ch; configDirty = true },
                                         label = { Text(label, fontSize = 12.sp) },
+                                    )
+                                }
+                            }
+                        }
+
+                        // Search window: how long a scan waits for a peer to answer
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Search time",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.fgMuted,
+                            )
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                listOf(5, 10, 15, 30).forEach { secs ->
+                                    FilterChip(
+                                        selected = searchInput == secs,
+                                        onClick = { searchInput = secs; configDirty = true },
+                                        label = { Text("${secs}s", fontSize = 12.sp) },
                                     )
                                 }
                             }
@@ -896,6 +918,7 @@ private fun AirDropSettingsScreen(
                                                 downloadDir = dirInput,
                                                 channel = channelInput,
                                                 speedProfile = speedInput,
+                                                searchSeconds = searchInput,
                                                 autoStart = autoStartInput,
                                                 restoreOnOff = restoreOnOffInput,
                                                 context = context,
