@@ -20,6 +20,7 @@ Xiaomi optimizations from [`DarkXonline/qualcomm-airdrop`](https://github.com/Da
 - **Root** - SukiSU Nova + [`shark-en 2.5.25`](https://github.com/kpgc10kai/Shark-en) + SELinux enforced
 - **Status** - **works on hardware**: a real iPad → phone transfer was received and verified, and a phone → iPad send completed; see [`docs/PORT-ANNIBALE.md`](docs/PORT-ANNIBALE.md) §18
 - **Integrity** - Play integrity all pass
+- ✅️ Working
 
 Procedure on a fresh device: [`docs/RUNBOOK-ANNIBALE.md`](docs/RUNBOOK-ANNIBALE.md). Porting notes and field evidence: [`docs/PORT-ANNIBALE.md`](docs/PORT-ANNIBALE.md).
 
@@ -30,7 +31,7 @@ Procedure on a fresh device: [`docs/RUNBOOK-ANNIBALE.md`](docs/RUNBOOK-ANNIBALE.
 - **Different Wi-Fi module, same generation.** `annibale` runs `qca_cld3_kiwi_v2.ko`, not `peach_v2`. The AWDL mechanism is shared with upstream, but the module name, sysfs path (`/sys/module/qca_cld3_kiwi_v2/parameters/awdl_*`), stock `.ko` hash and dependency set all differ - separate patches, separate build, separate bundle. The two upstreams are both peach_v2.
 - **Locked bootloader, per-session root.** The tested device ships `flash.locked=1` / `verifiedbootstate=green` and only ever holds temporary root, so there is **no boot service** and no `LOAD_AT_BOOT`: the stock driver stays in place until you start AirDrop after gaining root, and a reboot is always the rollback. Nothing is written to `/vendor`, `/vendor_dlkm`, `/boot` or `/system`, so Play Integrity boot state is untouched.
 - **Reproducible source pins.** Build from `MiCode/vendor_qcom_opensource_wlan` `annibale-w-oss` `55250c0` and `MiCode/Xiaomi_Kernel_OpenSource` `annibale-w-oss` `f66f8c8`. `Module.symvers` is assembled from the device's own `boot_a.img` kallsyms plus the shipped vendor `.ko`, and the build stops unless all **569** stock modversion CRCs resolve.
-- **HyperOS Super Island.** Incoming offers appear as an island card with Decline/Accept and are answerable for 120 s; auto-accept mode goes straight to transfer. Cards, progress and cancel are the same components as upstream, driven by `airdropd`.
+- **HyperOS Hyper Island.** Incoming offers appear as an island card with Decline/Accept and are answerable for 120 s; auto-accept mode goes straight to transfer. Cards, progress and cancel are the same components as upstream, driven by `airdropd`.
 - **Opt-in random MAC.** Random mac address on AWDL every time AirDrop is turned on as an option 
 - **Companion app.** Start/stop, Ask vs Auto, speed profile, channel, random MAC, history and the control-center tile. Its version is read from `module.prop`, so the installed app reports the same package version the module manager shows.
 
