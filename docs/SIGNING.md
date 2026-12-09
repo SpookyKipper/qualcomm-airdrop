@@ -249,13 +249,20 @@ poco-f8-pro-airdrop.apk  (23456789 B)
   block 0xf05368c0     857 B  v3.0
   block 0x42726577    3640 B  verity padding
   v3.2 signer #1 proof-of-rotation:
-    ancestor     3076a904…3b88  C=HK, O=Spooky Services, CN=AirDrop - annibale
-    leaf         44e7d213…7beb  C=HK, O=Spooky Services, CN=AirDrop - annibale
+    ancestor     3076a904…3b88  <dname of your rotation-root>
+    leaf         44e7d213…7beb  O=Spooky Services, CN=AirDrop - annibale
   v3.2 signer #2 proof-of-rotation:
-    ancestor     3076a904…3b88  C=HK, O=Spooky Services, CN=AirDrop - annibale
-    leaf         40d0bf4c…b741  C=HK, O=Spooky Services, CN=AirDrop - annibale
+    ancestor     3076a904…3b88  <dname of your rotation-root>
+    leaf         40d0bf4c…b741  O=Spooky Services, CN=AirDrop - annibale
   v3.0 carries attribute 0xbf940529 (signer-targets-dev-release)
 ```
+
+The ancestor's DN is whatever you generated it with — `CN=Rotation root`,
+`CN=AirDrop Rotation Root`, anything. Nothing compares it: apksigner only checks
+that the two chains carry the *same* certificates and that no certificate
+repeats within a chain, so the DN is cosmetic. The SHA-256 is the identity. In
+the example above both leaves happen to share a DN, which is legal and why the
+digest — not the DN — is the thing to compare.
 
 ### Where is the rotation root?
 

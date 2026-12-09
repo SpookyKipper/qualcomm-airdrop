@@ -118,10 +118,11 @@ def rotation_chains(value):
         certs, seen = [], set()
         for _, der in der_certificates(value[pos + 4:end]):
             digest, subject = describe(der)
-            if not subject or digest in seen:
+            if digest in seen:
                 continue
             seen.add(digest)
-            certs.append((digest, subject))
+            # A missing openssl costs the subject, never the chain.
+            certs.append((digest, subject or "(install openssl for the subject DN)"))
         chains.append(certs)
         pos = value.find(needle, pos + 4)
     return chains
