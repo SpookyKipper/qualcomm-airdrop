@@ -155,6 +155,36 @@ entries to it.
 A stable ancestor is still nice to have, so if you can add the third alias, do.
 It also makes `apksigner verify --print-certs` output reproducible.
 
+### Inert here: this is not a key rotation
+
+The lineage mechanism exists for one job — migrating *already installed* apps
+when a signing key is replaced. The new APK carries a chain from the old
+certificate to the new one; the platform accepts the update because the old
+signer appears in that chain. That is `apksigner rotate`, whose `--old-signer`
+must be the existing leaf "so that the existing signing certificate history may
+be extended".
+
+None of that is happening in this repository. `44e7d213…` is the app's only
+signing identity and it has never changed, so Android never walks the chain: with
+an unchanged leaf certificate it takes the same-certificate path and the lineage
+is inert bytes. The ancestor is present only because v3.2 insists the two hybrid
+*chains* share their history except the leaf, and EC ≠ ML-DSA means no single key
+can play both parts.
+
+If you ever rotate the classical key for real, the chain becomes load-bearing and
+the flow is:
+
+```sh
+apksigner rotate --in previous-lineage.bin \
+  --old-signer --ks release.p12 --ks-key-alias <old> \
+  --new-signer --ks release.p12 --ks-key-alias <new> \
+  --out next-lineage.bin
+```
+
+`--in` also accepts a previously signed APK — except a v3.2 hybrid one, which it
+cannot read (see §6), so keep the lineage file or regenerate it from the old key
+plus the ancestor.
+
 ## 4. Repository configuration
 
 **Secrets** (Settings → Secrets and variables → Actions → *Secrets*):
