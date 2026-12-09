@@ -157,6 +157,23 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # Detached ML-DSA-65 signature over each artifact. Android cannot verify
+      # ML-DSA inside an APK, so the post-quantum half of the hybrid is a sibling
+      # file plus the public key; the APK itself stays ECDSA P-384 signed.
+      - name: Sign artifacts (ML-DSA-65, detached)
+        env:
+          PQ_MLDSA65_SECRET_KEY_BASE64: ${{ secrets.PQ_MLDSA65_SECRET_KEY_BASE64 }}
+          PQ_MLDSA65_PUBLIC_KEY_BASE64: ${{ vars.PQ_MLDSA65_PUBLIC_KEY_BASE64 }}
+        run: |
+          if [ -z "${PQ_MLDSA65_SECRET_KEY_BASE64:-}" ]; then
+            echo "No PQ_MLDSA65_SECRET_KEY_BASE64: artifacts stay ECDSA-signed only."
+            exit 0
+          fi
+          cd dist
+          files=$(ls *.apk 2>/dev/null || true)
+          [ -n "$files" ] || { echo "no APK to sign"; exit 0; }
+          bash ../scripts/build/sign_pqc.sh $files
+
       - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
