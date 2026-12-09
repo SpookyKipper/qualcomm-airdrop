@@ -19,7 +19,7 @@ set -u
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 CTL="${CTL:-$SCRIPT_DIR/airdropctl}"
 RUN_DIR="${RUN_DIR:-/data/local/tmp/awdl}"
-CFG_DIR="/data/adb/poco-f8-pro-airdrop"
+CFG_DIR="${CFG_DIR:-/data/adb/poco-f8-pro-airdrop}"
 PID_FILE="$RUN_DIR/airdropd.pid"
 STATE_FILE="$RUN_DIR/state.json"
 PENDING_FILE="$RUN_DIR/pending.txt"
@@ -346,6 +346,238 @@ check_rx_status() {
   esac
 }
 
+# ── Offer detection from receive.log ─────────────────────────────────────────
+# The shipped owly is built with patches 0003-0006, 0009 and 0010 - NOT 0007 -
+# so it never writes rx_status.tsv and the block above is inert. An incoming Ask
+# therefore never reached the app or the HyperOS island: no card, no Accept.
+#
+# owly does print the offer to receive.log though, in exactly this shape:
+#
+#   "Kipper iPad" ("iPad") wants to send:
+#     "IMG_1807.PNG" public.png 356333 bytes
+#   accept? [y/N]
+#
+# so we follow the log instead: the newest offer line becomes the pending
+# request (which is what 'airdropctl accept' answers on the receive FIFO), and
+# completion is the first file that lands in the download directory afterwards.
+# This is inference, not the real status channel, so it is deliberately
+# conservative: no 'done' until the file list has been unchanged for a tick and
+# owly has stopped writing to .owly-staging-*.
+OFFER_LIST_FILE="$RUN_DIR/offer_files.txt"
+rxlog_offer_ln=0
+rxlog_offer_epoch=0
+rxlog_active=0
+rxlog_signature=""
+rxlog_stable_at=0
+rxlog_log_size=0
+# Progress: owly writes straight into .owly-staging-<rand>/ inside the download
+# dir and renames out of it when a file is complete, so the bytes on disk are a
+# real running count. The offer block carries each file's announced size, which
+# is what the percentage is taken against.
+rxlog_total=0
+rxlog_last_pct=-2
+rxlog_last_bcast=0
+rxlog_last_done=-1
+
+rxlog_reset() {
+  rxlog_active=0
+  rxlog_signature=""
+  rxlog_stable_at=0
+  rxlog_total=0
+  rxlog_last_pct=-2
+  rxlog_last_done=-1
+}
+
+# File names offered by the block that starts at line $1, one per line.
+rxlog_offer_files() {
+  _start="$(num "$1")"
+  [ "$_start" -gt 0 ] || return 0
+  sed -n "$((_start + 1)),$((_start + 20))p" "$RX_LOG" 2>/dev/null \
+    | sed -n 's/^[[:space:]]*"\([^"]*\)".*/\1/p'
+}
+
+rxlog_announce() {
+  _header="$(sed -n "${rxlog_offer_ln}p" "$RX_LOG" 2>/dev/null | sed 's/[[:space:]]*$//')"
+  # "Name" ("Model") wants to send:  ->  sender + optional device model
+  _sender="$(printf '%s' "$_header" | sed -n 's/^"\([^"]*\)".*/\1/p')"
+  [ -n "$_sender" ] || _sender="Unknown"
+  _model="$(printf '%s' "$_header" | sed -n 's/^"[^"]*"[[:space:]]*("\([^"]*\)").*/\1/p')"
+
+  rxlog_offer_files "$rxlog_offer_ln" > "$OFFER_LIST_FILE" 2>/dev/null || true
+  # Announced sizes: owly prints  "name" type <n> bytes  for each offered file.
+  rxlog_total="$(sed -n "$((rxlog_offer_ln + 1)),$((rxlog_offer_ln + 20))p" "$RX_LOG" 2>/dev/null \
+    | awk '{ for (i = 2; i <= NF; i++) if ($i == "bytes") s += $(i - 1) } END { printf "%d", s + 0 }')"
+  case "$rxlog_total" in ''|*[!0-9]*) rxlog_total=0 ;; esac
+  _count="$(wc -l < "$OFFER_LIST_FILE" 2>/dev/null | tr -cd '0-9')"
+  _first="$(sed -n '1p' "$OFFER_LIST_FILE" 2>/dev/null)"
+  [ -n "${_count:-}" ] || _count=0
+  if [ "$_count" -gt 1 ]; then
+    _files="$_first (+$((_count - 1)) more)"
+  elif [ -n "$_first" ]; then
+    _files="$_first"
+  else
+    _files="a file"
+  fi
+
+  if [ -n "$_model" ]; then
+    _summary="\"$_sender\" (\"$_model\") wants to send: $_files"
+  else
+    _summary="\"$_sender\" wants to send: $_files"
+  fi
+
+  rx_begin "rx-$rxlog_offer_ln" "$_sender" "$_first"
+  touch "$RUN_DIR/.rx_mark" 2>/dev/null || true
+  rxlog_active=1
+
+  # Only Ask mode waits for an answer; Auto accepts in owly and must not show a
+  # card that has nothing to answer.
+  if [ "$(receive_mode)" = "ask" ]; then
+    printf '%s\n' "$_summary" > "$PENDING_FILE"
+    chmod 0600 "$PENDING_FILE" 2>/dev/null || true
+    log "incoming request from '$_sender': $_files"
+    bcast -a "$APP.ACTION_INCOMING_REQUEST" --es summary "$_summary" \
+      --es sender "$_sender" --es file "$_first" --es token "$rx_id"
+  else
+    log "incoming transfer from '$_sender': $_files (auto)"
+    # Indeterminate ping; rxlog_progress takes over with real bytes.
+    bcast_rx transfer -1 "" 0 "$rxlog_total"
+  fi
+  refresh_state
+}
+
+# Bytes owly has taken so far: everything sitting inside the staging directory.
+rxlog_staged_bytes() {
+  _sum=0
+  for _d in "$(resolve_download_dir)"/.owly-staging-*; do
+    [ -d "$_d" ] || continue
+    _n="$(find "$_d" -type f -exec stat -c %s {} \; 2>/dev/null \
+      | awk '{ s += $1 } END { printf "%d", s + 0 }')"
+    case "$_n" in ''|*[!0-9]*) _n=0 ;; esac
+    _sum=$((_sum + _n))
+  done
+  printf '%s' "$_sum"
+}
+
+# Live receiving progress, driven by the staging bytes rather than by guessed
+# milestones. Only runs once the offer has been answered (Ask) or accepted
+# (Auto), so the island shows "waiting for you" first and a real bar second.
+rxlog_progress() {
+  [ "$rxlog_active" = "1" ] || return 0
+  [ -f "$PENDING_FILE" ] && return 0
+
+  _done="$(rxlog_staged_bytes)"
+  _total="$rxlog_total"
+  # A VZip bundle is deflated, so extracted bytes can overtake the announced
+  # size; never claim 100% before the files are actually renamed into place.
+  _pct="$(pct_of "$_done" "$_total")"
+  if [ "$_pct" -gt 99 ]; then _pct=99; fi
+
+  # At most one update a second, and none unless the number actually moved.
+  if [ "$_pct" = "$rxlog_last_pct" ] && [ "$_done" = "$rxlog_last_done" ]; then
+    return 0
+  fi
+  if [ "$_pct" = "$rxlog_last_pct" ] && [ $((NOW_SECS - rxlog_last_bcast)) -lt 1 ]; then
+    return 0
+  fi
+
+  rxlog_last_pct="$_pct"
+  rxlog_last_done="$_done"
+  rxlog_last_bcast="$NOW_SECS"
+  if [ "$_total" -gt 0 ]; then
+    _label="$(human_bytes "$_done") / $(human_bytes "$_total")"
+  else
+    _label="$(human_bytes "$_done")"
+  fi
+  bcast_rx transfer "$_pct" "$_label" "$_done" "$_total"
+}
+
+rxlog_finish() {
+  _list="$(find "$(resolve_download_dir)" -maxdepth 2 -type f \
+    -newer "$RUN_DIR/.rx_mark" ! -name '.owly-staging-*' ! -name '._*' 2>/dev/null | sort)"
+  [ -n "$_list" ] || return 0
+
+  _total=0
+  _sig=""
+  while IFS= read -r _f; do
+    [ -e "$_f" ] || continue
+    _sz="$(num "$(stat -c %s "$_f" 2>/dev/null)")"
+    _total=$((_total + _sz))
+    _sig="$_sig$_f:$_sz;"
+  done <<EOF
+$_list
+EOF
+  [ -n "$_sig" ] || return 0
+
+  # Wait for the file set and sizes to stop moving, and for owly to be done with
+  # its staging directory. Two quiet seconds is enough for a rename to land.
+  if [ "$_sig" != "$rxlog_signature" ]; then
+    rxlog_signature="$_sig"
+    rxlog_stable_at="$NOW_SECS"
+    return 0
+  fi
+  [ $((NOW_SECS - rxlog_stable_at)) -ge 2 ] || return 0
+  if find "$(resolve_download_dir)" -maxdepth 1 -name '.owly-staging-*' 2>/dev/null | grep -q .; then
+    return 0
+  fi
+
+  log "receive done from '$rx_sender': $(printf '%s' "$_list" | tr '\n' ' ')"
+  # index_and_own consumes (and deletes) a list file, so hand it a private copy.
+  _own="$RUN_DIR/.rx_done.$$"
+  printf '%s\n' "$_list" > "$_own" 2>/dev/null || true
+  ( index_and_own "$_own" ) </dev/null >/dev/null 2>&1 &
+  bcast_rx done 100 "" "$_total" "$_total" --es paths "$_list"
+  rxlog_reset
+  rx_active=0
+  refresh_state
+}
+
+check_rx_log() {
+  [ -f "$RX_LOG" ] || return 0
+  update_now_secs
+
+  # start_receiver truncates receive.log, so a shrink means a new session and any
+  # offer we were tracking is gone with it.
+  _sz="$(file_byte_size "$RX_LOG")"
+  if [ "$_sz" -lt "$rxlog_log_size" ]; then
+    rxlog_offer_ln=0
+    rxlog_reset
+  fi
+  rxlog_log_size="$_sz"
+
+  _ln="$(grep -n 'wants to send:' "$RX_LOG" 2>/dev/null | tail -n 1 | cut -d: -f1)"
+  case "$_ln" in ''|*[!0-9]*) _ln=0 ;; esac
+
+  if [ "$_ln" -gt 0 ] && [ "$_ln" != "$rxlog_offer_ln" ]; then
+    rxlog_offer_ln="$_ln"
+    rxlog_offer_epoch="$NOW_SECS"
+    rxlog_signature=""
+    rxlog_stable_at="$NOW_SECS"
+    rxlog_announce
+    return 0
+  fi
+
+  [ "$rxlog_active" = "1" ] || return 0
+
+  # Still waiting for the user to answer: nothing to report yet.
+  [ -f "$PENDING_FILE" ] && return 0
+
+  rxlog_progress
+  rxlog_finish
+  # rxlog_finish clears the state when the transfer completed; don't keep
+  # counting down the timeout on top of a finished transfer.
+  [ "$rxlog_active" = "1" ] || return 0
+
+  # Give up after two minutes so a withdrawn offer cannot leave the island up.
+  if [ $((NOW_SECS - rxlog_offer_epoch)) -ge 120 ]; then
+    log "incoming offer timed out; clearing"
+    bcast_rx withdrawn -1 "" 0 0
+    rm -f "$PENDING_FILE"
+    rxlog_reset
+    rx_active=0
+    refresh_state
+  fi
+}
+
 # ── Send status (tx_status.tsv) ───────────────────────────────────────────────
 last_tx_line=""
 tx_active=0
@@ -447,6 +679,7 @@ tick=0
 last_idle_sig=""
 while true; do
   check_rx_status
+  check_rx_log
   check_tx_status
   if [ "$rx_active" = "1" ] || [ "$tx_active" = "1" ] ||
      [ -f "$RUN_DIR/standalone.pid" ] || [ -f "$RX_PID_FILE" ] || [ -f "$PENDING_FILE" ]; then

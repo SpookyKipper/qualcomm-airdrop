@@ -1586,3 +1586,52 @@ Practical consequence for the CLI: **every** `send` pauses Wi-Fi, `--mac` includ
 paused only for a name search and `--mac` was reported failing with an associated station, which
 means the send handshake and the transfer need the monitor to hear the peer just as much as the
 search does. Only receiving tolerates Wi-Fi and a VPN.
+
+### 18.20 Receiving Ask, Wi-Fi discipline and a per-session AWDL MAC (2026-12-09)
+
+Three findings from app-only testing, all fixed in 2.0.8.
+
+**`rx_status.tsv` has no writer, so an incoming offer never reached the app.** The shipped `owly` is
+built with patches `0003`-`0006`, `0009` and `0010`; `0007` — the one that emits the progress TSVs —
+is not applied by any build script. `airdropd`'s whole receive path (`asking` -> `pending.txt` ->
+`ACTION_INCOMING_REQUEST` -> island Accept/Decline, then `transfer` -> `done` -> History) is driven
+by that file, so it was all inert and an iPad offer sat at `accept? [y/N]` on the receive FIFO with
+no way to answer it from the GUI. `airdropctl accept` worked only because it writes `y` there.
+
+The daemon now follows `receive.log`, where the *unpatched* `owly` does print the offer:
+
+```
+"Kipper iPad" ("iPad") wants to send:
+  "IMG_1807.PNG" public.png 356333 bytes
+accept? [y/N]
+```
+
+`check_rx_log()` takes the newest `wants to send:` block, sums the announced `N bytes` sizes, writes
+`pending.txt` (in Ask mode only — `airdropctl accept` needs it and it is what `status.pending_request`
+reports), and broadcasts `ACTION_INCOMING_REQUEST`. `AirDropIsland.showAsk` already built the
+notification **and** the HyperOS focus/island entry with Decline/Accept buttons, so the island needed
+no change at all. Completion is the download directory settling — no `.owly-staging-*` left and an
+unchanged file set and size for 2 s — which then broadcasts `done` and finally populates History.
+This is log inference, deliberately conservative: it prefers a late `done` to a wrong one.
+
+**Progress is the staging directory, not a guess.** `Staging::new` creates `.owly-staging-<rand>`
+*inside* the download dir and `write()` appends to a real file, so `stat` on the files in it is a live
+byte count. `rxlog_progress()` sums them, divides by the announced total from the offer block, clamps
+to 99 % until the rename lands, and broadcasts at most one update a second on a changed percentage.
+Verified against a fake staging directory: `0 -> 9 -> 29 -> 62 -> 97 %` then `done 100 %`, and in Ask
+mode zero progress broadcasts before the offer is answered.
+
+**Wi-Fi was turned back on even when the user had it off.** `cmd_load` ended in an unconditional
+`svc wifi enable`, so enabling AirDrop on a phone with Wi-Fi off switched the radio *on* — the
+opposite of what a switch labelled "AirDrop" should do. Every path now shares one rule
+(`wifi_remember_state` / `wifi_on`): we only re-enable a radio we disabled ourselves, and unknown
+state counts as "off". The search pause also became nest-safe with a depth counter, because a scan
+inside a send previously reset the flag and could leave the station on afterwards.
+
+**Random AWDL MAC is now opt-in.** `--random-mac 1` writes a fresh locally-administered `02:` address
+to `awdl_mac` on every enable; `0001` uses `hdd_awdl_mac_addr` only for the AWDL/NDI interfaces, the
+monitor and the RX filter, so `wlan0`'s station MAC is untouched. It is off by default. Because the
+MAC is then no longer a stable identity, `0009` moved the mDNS instance id to `OWLY_MDNS_ID` — one id
+persisted in `/data/adb/poco-f8-pro-airdrop/mdns_id` and reused forever — otherwise randomising the
+MAC would have resurrected the ghost "POCO F8 Pro" entries that patch was written to kill.
+`cargo check -p owly-cli` passes on the amended patch against the pinned `9d4b0fe`.

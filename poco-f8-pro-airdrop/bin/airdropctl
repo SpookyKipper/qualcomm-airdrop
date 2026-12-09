@@ -39,10 +39,13 @@ Usage:
       --name <STR>                   Device name shown to Apple devices
       --dir <PATH>                   Download folder (default /sdcard/Download/AirDrop)
       --channel <6|44|149>           AWDL channel (2.4 GHz ch 6, 5 GHz 44/149)
-      --mac <AA:BB:CC:DD:EE:FF>      AWDL virtual MAC
+      --mac <AA:BB:CC:DD:EE:FF>      Pin the AWDL virtual MAC (disables --random-mac)
+      --random-mac <0|1>             New random AWDL MAC per enable (default 0)
       --speed <max|fast|compatible>  TX profile (max=65Mbps, fast=39Mbps, compatible=6Mbps)
       --auto-start <0|1>             Re-arm AirDrop as soon as the app has root
       --restore-on-off <0|1>         Auto-restore stock KO when AirDrop turns Off
+      --search-seconds <1..30>       Peer search window (default 5)
+      --search-wifi-off <0|1>        Pause the station while searching (default 1)
   airdropctl browse [secs]           Scan nearby AirDrop receivers (default 5s)
   airdropctl send [options] [--] <file...> | --url <URL>
       --to <NAME>                    Target device name
@@ -113,6 +116,11 @@ PREFERRED_MODE="ask"
 AWDL_CHANNEL="6"
 AWDL_FREQ="2437"
 AWDL_MAC="02:17:f2:60:00:02"
+# Opt-in: a fresh locally-administered MAC for the AWDL/NDI interfaces on every
+# enable (set-config --random-mac 1). Off by default, so the advertised MAC stays
+# constant unless the user asks otherwise. Only awdl_mac is written either way,
+# so wlan0's station MAC is never touched.
+RANDOM_MAC="0"
 AUTO_START="0"
 RESTORE_ON_OFF="0"
 # AWDL data TX tuning (live-switchable):
@@ -157,6 +165,7 @@ save_config() {
     printf 'AWDL_CHANNEL=%s\n' "$(shell_quote "$AWDL_CHANNEL")"
     printf 'AWDL_FREQ=%s\n' "$(shell_quote "$AWDL_FREQ")"
     printf 'AWDL_MAC=%s\n' "$(shell_quote "$AWDL_MAC")"
+    printf 'RANDOM_MAC=%s\n' "$(shell_quote "$RANDOM_MAC")"
     printf 'AUTO_START=%s\n' "$(shell_quote "$AUTO_START")"
     printf 'RESTORE_ON_OFF=%s\n' "$(shell_quote "$RESTORE_ON_OFF")"
     printf 'SPEED_PROFILE=%s\n' "$(shell_quote "$SPEED_PROFILE")"
@@ -189,6 +198,48 @@ read_pid() {
     fi
   fi
   return 1
+}
+
+# ── AWDL identity ────────────────────────────────────────────────────────────
+# The AWDL/NDI interfaces advertise a MAC of their own, separate from the
+# station's (hdd_awdl_mac_addr in 0001, "AWDL interface and RX MAC filter
+# address"). Re-rolling it every session keeps the AirDrop radio from being a
+# stable identifier over time without touching wlan0.
+random_awdl_mac() {
+  # Locally administered (0x02) + unicast (bit 0 clear) + 5 random octets.
+  _rnd="$(od -An -N5 -tx1 /dev/urandom 2>/dev/null | tr -cd '0-9a-f')"
+  if [ "${#_rnd}" -ne 10 ]; then
+    return 1
+  fi
+  printf '02:%s:%s:%s:%s:%s' \
+    "$(printf '%s' "$_rnd" | cut -c1-2)" "$(printf '%s' "$_rnd" | cut -c3-4)" \
+    "$(printf '%s' "$_rnd" | cut -c5-6)" "$(printf '%s' "$_rnd" | cut -c7-8)" \
+    "$(printf '%s' "$_rnd" | cut -c9-10)"
+}
+
+maybe_randomize_mac() {
+  [ "$RANDOM_MAC" = "1" ] || return 0
+  _new="$(random_awdl_mac)" || {
+    echo "warning: could not read /dev/urandom; keeping the AWDL MAC $AWDL_MAC" >&2
+    return 0
+  }
+  [ "$_new" = "$AWDL_MAC" ] && return 0
+  AWDL_MAC="$_new"
+}
+
+# Stable mDNS instance id, independent of the (now random) AWDL MAC. Created
+# once and reused forever: a new id per session makes an Apple device keep the
+# previous instance as a ghost next to the live one.
+mdns_id() {
+  _f="$CFG_DIR/mdns_id"
+  if [ ! -s "$_f" ]; then
+    _hex="$(od -An -N6 -tx1 /dev/urandom 2>/dev/null | tr -cd '0-9a-f')"
+    [ "${#_hex}" -eq 12 ] || _hex="0217f2600002"
+    mkdir -p "$CFG_DIR" 2>/dev/null || true
+    printf '%s\n' "$_hex" > "$_f"
+    chmod 0600 "$_f" 2>/dev/null || true
+  fi
+  tr -cd '0-9a-f' < "$_f" 2>/dev/null | cut -c1-12
 }
 
 stop_pidfile() {
@@ -246,20 +297,23 @@ clamp_search_secs() {
 }
 
 wifi_suspend_for_search() {
-  SEARCH_WIFI_RESTORE=""
   [ "$SEARCH_WIFI_OFF" = "1" ] || return 0
-  _w="$(settings get global wifi_on 2>/dev/null)"
-  [ "$_w" = "1" ] || return 0
-  SEARCH_WIFI_RESTORE="1"
+  WIFI_PAUSE_DEPTH=$((WIFI_PAUSE_DEPTH + 1))
+  # Only the outermost frame actually touches the radio, so a scan inside a send
+  # (or any future nesting) cannot lose the 'who turned it off' answer.
+  [ "$WIFI_PAUSE_DEPTH" -eq 1 ] || return 0
+  wifi_remember_state
+  [ "$WIFI_WAS_ON" = "1" ] || return 0
   echo "Wi-Fi paused for the search; it comes back when this finishes." >&2
   svc wifi disable >/dev/null 2>&1 || true
   sleep 2
 }
 
 wifi_resume_after_search() {
-  [ "$SEARCH_WIFI_RESTORE" = "1" ] || return 0
-  SEARCH_WIFI_RESTORE=""
-  svc wifi enable >/dev/null 2>&1 || true
+  [ "$WIFI_PAUSE_DEPTH" -gt 0 ] || return 0
+  WIFI_PAUSE_DEPTH=$((WIFI_PAUSE_DEPTH - 1))
+  [ "$WIFI_PAUSE_DEPTH" -eq 0 ] || return 0
+  wifi_on
 }
 
 vpn_active() {
@@ -340,7 +394,23 @@ preflight() {
   return 0
 }
 
+# ── Wi-Fi state discipline ───────────────────────────────────────────────────
+# One rule everywhere: we only turn Wi-Fi back ON if we are the ones who turned
+# it off. If the user had the radio off before a scan or a driver swap, it stays
+# off - nothing here may switch Wi-Fi on behind their back.
+WIFI_WAS_ON=""     # "1" = we disabled a radio that was on, "" = not ours to restore
+WIFI_PAUSE_DEPTH=0 # nesting counter for the search pause
+
+wifi_remember_state() {
+  [ -n "$WIFI_WAS_ON" ] && return 0
+  case "$(settings get global wifi_on 2>/dev/null)" in
+    1) WIFI_WAS_ON=1 ;;
+    *) WIFI_WAS_ON=0 ;;   # off or unreadable: never enable it ourselves
+  esac
+}
+
 wifi_off() {
+  wifi_remember_state
   svc wifi disable >/dev/null 2>&1 || true
   sleep 2
   for iface in wlan0 wlan1 wlan2 p2p0; do
@@ -349,7 +419,10 @@ wifi_off() {
   sleep 1
 }
 
+# Restore - a no-op when Wi-Fi was already off before we touched anything.
 wifi_on() {
+  [ "$WIFI_WAS_ON" = "1" ] || return 0
+  WIFI_WAS_ON=""
   svc wifi enable >/dev/null 2>&1 || true
 }
 
@@ -449,10 +522,6 @@ cmd_unload() {
     echo "Stock Wi-Fi driver already active"
     return 0
   fi
-  _had_wifi=0
-  if [ "$(settings get global wifi_on 2>/dev/null || echo 1)" != "0" ] || [ -d /sys/class/net/wlan0 ]; then
-    _had_wifi=1
-  fi
   if [ "${SKIP_STOP_BEFORE_UNLOAD:-0}" != "1" ]; then
     SKIP_AUTO_RESTORE=1 cmd_stop >/dev/null 2>&1 || true
   fi
@@ -460,19 +529,15 @@ cmd_unload() {
   wifi_off
   if restore_stock; then
     sleep 2
-    if [ "$_had_wifi" = "1" ]; then
-      wifi_on
-      if ! wait_wlan0 15; then
-        wifi_on
-        wait_wlan0 25 >/dev/null 2>&1 || true
-      fi
-    fi
+    # wifi_on is self-gating: it only re-enables a radio we disabled ourselves.
+    wifi_on
+    wait_wlan0 15 >/dev/null 2>&1 || true
     clear_error
     log_load "stock driver active"
     echo "Stock Wi-Fi driver restored"
   else
     sleep 2
-    [ "$_had_wifi" = "1" ] && wifi_on
+    wifi_on
     set_error "Could not restore stock driver - reboot to restore Wi-Fi"
     echo "ERROR: $(cat "$LAST_ERR_FILE")" >&2
     return 1
@@ -593,6 +658,10 @@ radio_up() {
   fi
 
   if ! is_awdl_enabled; then
+    # New session, new AWDL MAC (awdl0/awdlmon0/awdlndi0 only - the station keeps
+    # its own address). Persisted so 'status' and the next session agree.
+    maybe_randomize_mac
+    save_config
     echo "$AWDL_FREQ" > "$PARAMS/awdl_freq" || { set_error "Failed writing awdl_freq"; return 1; }
     echo "$AWDL_MAC" > "$PARAMS/awdl_mac" || { set_error "Failed writing awdl_mac"; return 1; }
     # PHY / A-MSDU / queue tuning before awdl_enable=1.
@@ -699,7 +768,10 @@ start_receiver() {
   : > "$RUN_DIR/receive.log"
   chmod 0644 "$RUN_DIR/receive.log" 2>/dev/null || true
 
+  # OWLY_MDNS_ID pins the advertised instance id (patch 0009) so a random AWDL
+  # MAC per session does not mint a new "<name> (id)" entry each time.
   if [ "$mode" = "auto" ]; then
+    OWLY_MDNS_ID="$(mdns_id)" \
     HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" \
       nohup "$OWLY_BIN" receive \
         --iface awdl0 \
@@ -718,6 +790,7 @@ start_receiver() {
     ( exec 3<>"$RUN_DIR/receive.in"; while true; do sleep 3600; done ) </dev/null >/dev/null 2>&1 &
     echo $! > "$RUN_DIR/receive.hold.pid"
 
+    OWLY_MDNS_ID="$(mdns_id)" \
     HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" \
       nohup "$OWLY_BIN" receive \
         --iface awdl0 \
@@ -818,6 +891,12 @@ cmd_set_config() {
         ;;
       --mac)
         AWDL_MAC="${2:-$AWDL_MAC}"
+        # An explicit pin wins: stop re-rolling the MAC on every enable.
+        RANDOM_MAC="0"
+        shift 2
+        ;;
+      --random-mac)
+        case "${2:-0}" in 1) RANDOM_MAC=1 ;; *) RANDOM_MAC=0 ;; esac
         shift 2
         ;;
       --auto-start)
@@ -1233,6 +1312,8 @@ emit_state_json() {
   printf '"channel":%s,' "$AWDL_CHANNEL"
   printf '"freq":%s,' "$AWDL_FREQ"
   printf '"mac":"%s",' "$(json_escape "$AWDL_MAC")"
+  printf '"random_mac":%s,' "$([ "$RANDOM_MAC" = "1" ] && echo true || echo false)"
+  printf '"mdns_id":"%s",' "$(json_escape "$(mdns_id 2>/dev/null || true)")"
   printf '"auto_start":%s,' "$([ "$AUTO_START" = "1" ] && echo true || echo false)"
   printf '"load_at_boot":false,'
   printf '"restore_on_off":%s,' "$([ "$RESTORE_ON_OFF" = "1" ] && echo true || echo false)"

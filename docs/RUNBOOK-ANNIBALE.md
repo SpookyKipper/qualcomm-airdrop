@@ -71,7 +71,7 @@ falls back to a plain notification and the Super Island path cannot be judged on
 
 ## Step 1 — install
 
-Flash `poco-f8-pro-airdrop-magisk-v2.0.2-OS4.0.6.0-k6.6.118.zip` from the root manager
+Flash `poco-f8-pro-airdrop-magisk-v2.0.8-OS4.0.6.0-k6.6.118.zip` from the root manager
 (Modules → Install from storage). This is the supported path on **SukiSU Nova**, which unpacks the
 zip and runs `customize.sh` itself — it never executes `META-INF/update-binary`. The zip is also
 Magisk-flashable, but the KernelSU layout is what this bundle targets (`/data/adb/ksu/bin` on
@@ -119,8 +119,8 @@ not next to it. So a plain unzip works, and is the path to use when your root is
 solution with no `ksud`/`magisk` and no `/data/adb`:
 
 ```sh
-adb push poco-f8-pro-airdrop-magisk-v2.0.2-OS4.0.6.0-k6.6.118.zip /data/local/tmp/
-su -c 'mkdir -p /data/local/tmp/airdrop && cd /data/local/tmp/airdrop && unzip -o /data/local/tmp/poco-f8-pro-airdrop-magisk-v2.0.2-OS4.0.6.0-k6.6.118.zip'
+adb push poco-f8-pro-airdrop-magisk-v2.0.8-OS4.0.6.0-k6.6.118.zip /data/local/tmp/
+su -c 'mkdir -p /data/local/tmp/airdrop && cd /data/local/tmp/airdrop && unzip -o /data/local/tmp/poco-f8-pro-airdrop-magisk-v2.0.8-OS4.0.6.0-k6.6.118.zip'
 su -c 'chmod 0755 /data/local/tmp/airdrop/bin/*'
 su -c 'sh /data/local/tmp/airdrop/bin/airdropctl preflight'
 ```
@@ -229,8 +229,14 @@ sh $MOD/bin/airdropctl status
 
 1. On the iPhone/Mac, open the share sheet and look for **POCO F8 Pro**.
 2. Send a small file first (~100 KB), then a photo, then a short video.
-3. Accept with `sh $MOD/bin/airdropctl accept` or from the app.
-4. Verify integrity — a completed transfer that is corrupt is a failure:
+3. Accept. Three equivalent ways since 2.0.8:
+   - the **HyperOS island / notification** card (`AirDrop from <name>`), Decline or Accept;
+   - the in-app `INCOMING TRANSFER` card;
+   - `sh $MOD/bin/airdropctl accept`.
+   Or set the mode to **Auto-accept** and skip the tap entirely.
+4. Watch the progress bar: it is real bytes from `$DOWNLOAD_DIR/.owly-staging-*`, not a timer, and it
+   updates at most once a second. It stops at 99 % until the files are renamed into place.
+5. Verify integrity — a completed transfer that is corrupt is a failure:
 
 ```sh
 sha256sum /sdcard/Download/AirDrop/*
@@ -256,6 +262,21 @@ sh $MOD/bin/airdropctl set-config --speed max      # HT MCS-7, A-MSDU=2
 
 If a profile breaks the transfer, go back one step and record it — that is a result, not a
 regression.
+
+### Advertising identity (optional, 2.0.8)
+
+The AWDL interface keeps a fixed MAC by default. To re-roll it on every enable — which is what an
+Apple device sees on the AWDL/NDI interfaces; the station's own MAC is never touched:
+
+```sh
+sh $MOD/bin/airdropctl set-config --random-mac 1
+sh $MOD/bin/airdropctl status | grep -o '"mac":"[^"]*"'   # changes per enable
+```
+
+The mDNS instance id does **not** follow the MAC: it is persisted once in
+`/data/adb/poco-f8-pro-airdrop/mdns_id`, so the iPad still sees one `POCO F8 Pro (id)` rather than a
+new entry per session. Delete that file to mint a new identity (expect one stale entry per Apple
+device afterwards). `--mac <addr>` pins an address and turns the option back off.
 
 ---
 
