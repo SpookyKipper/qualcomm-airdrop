@@ -211,6 +211,53 @@ V3.2 Hybrid PQC Signer: … certificate DN: CN=POCO F8 Pro AirDrop PQC, …
 `Number of signers: 1` is correct: the v3.0 block has one signer and the v3.2
 block is one signature *block* containing the hybrid pair.
 
+### "My apksigner shows no v3.2 line at all"
+
+`apksigner` only reports the schemes it understands. Anything older than
+build-tools 37 prints the v3.0 block, formats the signer as `Signer #1 …`, and
+warns about the one attribute it cannot name:
+
+```
+Verified using v3 scheme (APK Signature Scheme v3): true
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Number of signers: 1
+Signer #1 certificate DN: O=Spooky Services, CN=AirDrop - annibale
+Signer #1 key algorithm: EC
+WARNING: APK Signature Scheme v3 signer #1: Unknown additional attribute: ID 0xbf940529
+```
+
+That output is **not** a PQC-less APK. `0xbf940529` is
+`SIGNER_TARGETS_DEV_RELEASE`, an attribute that shipped together with v3.2
+support (it is how `--hybrid-min-sdk-version 37` is encoded, since API 37 is
+still reported as 36 by pre-final platforms), and block id `0x70e1c89f` — the
+v3.2 block — is simply skipped because the tool does not know it. Skipping is
+exactly the behaviour every pre-37 device has too, and it is why the v3.0 block
+is emitted underneath.
+
+Verify with `build-tools/37.0.0/apksigner` (the CI step does, and fails the
+job if v3.2 is missing). To check without trusting any verifier, read the block
+IDs out of the signing block directly:
+
+```sh
+python3 - <<'EOF'
+import struct
+d = open('poco-f8-pro-airdrop.apk', 'rb').read()
+i = d.rfind(b'PK\x05\x06'); cd = struct.unpack('<I', d[i+16:i+20])[0]
+n = struct.unpack('<Q', d[cd-24:cd-16])[0]; blk = d[cd-n-8:cd-16]
+for name, bid in (('v3.0', 0xf05368c0), ('v3.2', 0x70e1c89f)):
+    print(name, 'present' if struct.pack('<I', bid) in blk else 'ABSENT')
+EOF
+```
+
+The measured layout of a `--hybrid-min-sdk-version 37` APK:
+
+```
+id 0x7109871a     845 B  v2
+id 0x70e1c89f  19085 B  v3.2   two signers, each with PROOF_OF_ROTATION, minSdk 36 (dev)
+id 0xf05368c0     857 B  v3.0   one signer, minSdk from the manifest
+id 0x42726577    3709 B  verity padding
+```
+
 ## 7. Known wrinkles
 
 * **Dev-release encoding.** `--hybrid-min-sdk-version 37` is normalised to
