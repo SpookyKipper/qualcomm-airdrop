@@ -18,6 +18,21 @@ val keystoreProps = Properties().apply {
     if (keystorePropsFile.exists()) keystorePropsFile.inputStream().use { load(it) }
 }
 
+// The APK ships inside the module zip, so its version is the module's package version:
+// poco-f8-pro-airdrop/module.prop is the single source of truth for both fields. Hardcoding
+// them here is how the app ended up advertising 1.9.0 inside a 2.0.9 module.
+val modulePropFile = rootProject.file("../poco-f8-pro-airdrop/module.prop")
+require(modulePropFile.isFile) {
+    "missing ${modulePropFile.path}: the app version is derived from the module package"
+}
+val moduleProp = Properties().apply { modulePropFile.inputStream().use { load(it) } }
+val appVersionName = requireNotNull(moduleProp.getProperty("version")?.trim()) {
+    "${modulePropFile.path} has no 'version=' line"
+}
+val appVersionCode = requireNotNull(moduleProp.getProperty("versionCode")?.trim()?.toIntOrNull()) {
+    "${modulePropFile.path} has no integer 'versionCode=' line"
+}
+
 android {
     namespace = "com.th0rgal.razrairdrop"
     compileSdk = 35
@@ -26,8 +41,8 @@ android {
         applicationId = "com.th0rgal.razrairdrop"
         minSdk = 31
         targetSdk = 35
-        versionCode = 18
-        versionName = "1.9.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         vectorDrawables {
             useSupportLibrary = true

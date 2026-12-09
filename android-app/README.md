@@ -17,6 +17,18 @@ Gradle cannot do this. AGP only emits v1 / v2 / v3.0, so
 stays on JDK 17. Full recipe, keystore layout and verification commands live in
 [`docs/SIGNING.md`](../docs/SIGNING.md).
 
+## Version
+
+Both fields are **derived from `poco-f8-pro-airdrop/module.prop`** at configuration time:
+`version=` becomes `versionName` and `versionCode=` becomes `versionCode`, so the app installed
+from a module reports the same package version the KernelSU/SukiSU module list shows. There is
+no version to edit here, and a build fails with an explicit message if that file is missing or
+its `versionCode` is not an integer.
+
+The consequence worth knowing: an app-only change still needs a `module.prop` bump to change the
+app version, and the `dada` bundle ships the same APK, so its copy will also report the
+`annibale` module version. Both are fine while `annibale` is the shipping target.
+
 Without `ANDROID_KEYSTORE_BASE64` the job still succeeds and the release APK keeps the CI debug
 signature, which means it **will not install over a previous build**
 (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`) and the module's `customize.sh` has to uninstall first,
