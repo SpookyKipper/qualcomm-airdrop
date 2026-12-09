@@ -235,28 +235,56 @@ exactly the behaviour every pre-37 device has too, and it is why the v3.0 block
 is emitted underneath.
 
 Verify with `build-tools/37.0.0/apksigner` (the CI step does, and fails the
-job if v3.2 is missing). To check without trusting any verifier, read the block
-IDs out of the signing block directly:
+job if v3.2 is missing), or read the bytes yourself with
+`scripts/verify/apk_signing_report.py`, which needs nothing but `python3`:
 
 ```sh
-python3 - <<'EOF'
-import struct
-d = open('poco-f8-pro-airdrop.apk', 'rb').read()
-i = d.rfind(b'PK\x05\x06'); cd = struct.unpack('<I', d[i+16:i+20])[0]
-n = struct.unpack('<Q', d[cd-24:cd-16])[0]; blk = d[cd-n-8:cd-16]
-for name, bid in (('v3.0', 0xf05368c0), ('v3.2', 0x70e1c89f)):
-    print(name, 'present' if struct.pack('<I', bid) in blk else 'ABSENT')
-EOF
+python3 scripts/verify/apk_signing_report.py poco-f8-pro-airdrop.apk
 ```
+
+```
+poco-f8-pro-airdrop.apk  (23456789 B)
+  block 0x7109871a     845 B  v2
+  block 0x70e1c89f   19153 B  v3.2 (hybrid)
+  block 0xf05368c0     857 B  v3.0
+  block 0x42726577    3640 B  verity padding
+  v3.2 signer #1 proof-of-rotation:
+    ancestor     3076a904…3b88  C=HK, O=Spooky Services, CN=AirDrop - annibale
+    leaf         44e7d213…7beb  C=HK, O=Spooky Services, CN=AirDrop - annibale
+  v3.2 signer #2 proof-of-rotation:
+    ancestor     3076a904…3b88  C=HK, O=Spooky Services, CN=AirDrop - annibale
+    leaf         40d0bf4c…b741  C=HK, O=Spooky Services, CN=AirDrop - annibale
+  v3.0 carries attribute 0xbf940529 (signer-targets-dev-release)
+```
+
+### Where is the rotation root?
+
+Not a signer, so `apksigner verify --print-certs` never mentions it. The
+ancestor is embedded inside each hybrid signer's **proof-of-rotation chain**
+(attribute `0x3ba06f8c`): both chains carry the identical ancestor certificate
+and differ only in the leaf, which is exactly the `containsSameHistory`
+condition v3.2 demands. That is what the report above prints, and the ancestor's
+SHA-256 is the same value `keytool -list -alias rotation-root` shows, so the two
+can be compared directly.
+
+`apksigner lineage --in <apk> --print-certs` is *not* usable here: it reads the
+lineage from the v3.0 block only, so a v3.2 hybrid APK answers
+`The provided APK does not contain a valid lineage` even though both signers
+carry one.
 
 The measured layout of a `--hybrid-min-sdk-version 37` APK:
 
 ```
 id 0x7109871a     845 B  v2
 id 0x70e1c89f  19085 B  v3.2   two signers, each with PROOF_OF_ROTATION, minSdk 36 (dev)
-id 0xf05368c0     857 B  v3.0   one signer, minSdk from the manifest
+id 0xf05368c0     857 B  v3.0   one signer, minSdk from the manifest … MAX
 id 0x42726577    3709 B  verity padding
 ```
+
+One encoding detail the report relies on: in the v3.2 block the lineage is
+stored with its length field immediately **before** the attribute id, not after
+it, and without that length each chain bleeds into the neighbouring signer's
+certificates (which appear earlier in the block than that signer's attributes).
 
 ## 7. Known wrinkles
 
