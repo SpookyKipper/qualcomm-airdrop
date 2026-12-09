@@ -1011,10 +1011,11 @@ cmd_send() {
   rm -f "$RUN_DIR/send.cancelled"
   out_file="$RUN_DIR/send.out.$$"
   rc=0
-  if [ -z "$target_mac" ]; then
-    trap 'wifi_resume_after_search' EXIT INT TERM
-    wifi_suspend_for_search
-  fi
+  # Every send pauses the station: with --mac there is no search, but the send
+  # handshake still needs the monitor to hear the peer, which starves while a
+  # station shares the radio.
+  trap 'wifi_resume_after_search' EXIT INT TERM
+  wifi_suspend_for_search
   if [ -n "$target_url" ]; then
     if [ -n "$target_mac" ]; then
       HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" \

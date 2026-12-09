@@ -18,8 +18,9 @@ artifacts are for a different build and the preflight will refuse anyway.
   the module is not expected to survive a reboot.
 - Wi-Fi **on**, Hotspot **off** (SoftAP and the AWDL monitor vdev are mutually exclusive in this
   firmware family; the bundle refuses to start rather than fight it).
-- **Searching needs the station down.** `browse`/`send --to` pause Wi-Fi for the search window and
-  restore it; that is the difference between a coin flip and 100% on hardware. `send --mac` skips it.
+- **Sending needs the station down.** `browse` and every `send` pause Wi-Fi while they run and
+  restore it afterwards; that is the difference between a coin flip and 100% on hardware. Turning
+  the VPN off as well is what made send reliable in testing.
 - **VPNs are handled from 2.0.4**, not forbidden: the mDNS socket is pinned to `awdl0` with
   `SO_BINDTOIFINDEX`, so a default route in a tunnel no longer captures discovery. Before 2.0.4 a
   VPN broke it silently — confirmed on hardware with Tailscale: iPad said "no people found

@@ -1582,5 +1582,7 @@ restores it afterwards via `trap`, so an interrupt cannot leave the radio down. 
 opts out. Receiving is untouched: it works with Wi-Fi and a VPN up, and the VPN warning now only
 appears on the search path.
 
-Practical consequence for the CLI: `send --mac` needs no search, so it never pauses Wi-Fi; `send
---to <name>` does.
+Practical consequence for the CLI: **every** `send` pauses Wi-Fi, `--mac` included. 2.0.6 initially
+paused only for a name search and `--mac` was reported failing with an associated station, which
+means the send handshake and the transfer need the monitor to hear the peer just as much as the
+search does. Only receiving tolerates Wi-Fi and a VPN.
