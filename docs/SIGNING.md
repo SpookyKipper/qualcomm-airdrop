@@ -248,3 +248,9 @@ sign_apk_hybrid: entries in '/home/runner/work/_temp/release.p12':
   pq-9, Dec 9, 2026, PrivateKeyEntry,
   rotation-root, Dec 9, 2026, PrivateKeyEntry,
 ```
+
+GitHub redacts every literal secret value in a log, so an alias that *is* the
+secret prints as `***`; an entry whose name differs from the secrets - the usual
+signature of a stale `ANDROID_KEYSTORE_BASE64` - prints in full, and the entry
+count and type column (`PrivateKeyEntry` vs `trustedCertEntry`) are never
+redacted. That is the combination worth reading when a run fails.
