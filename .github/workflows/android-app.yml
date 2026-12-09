@@ -178,18 +178,24 @@ jobs:
           BT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0"
           BT37="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/37.0.0"
           "$BT/aapt2" dump badging dist/razrairdrop-release.apk | head -5
+          # v3.2 and ML-DSA need JDK 24+ to be read at all (KeyFactory "ML-DSA"),
+          # so the verification runs on 25 while Gradle stays on 17.
+          J25="${{ steps.jdk25.outputs.path }}"
+          [ -x "$J25/bin/java" ] || J25="${JAVA_HOME_25_X64:-$JAVA_HOME}"
+          VERIFY="$("$J25/bin/java" -jar "$BT37/lib/apksigner.jar" verify -v --print-certs \
+            dist/razrairdrop-release.apk 2>&1)" || {
+            printf '%s\n' "$VERIFY"
+            echo "apksigner verify failed" >&2
+            exit 1
+          }
+          printf '%s\n' "$VERIFY" | grep -E '^(Verifies|Verified using|Number of signers)'
           {
             echo
             echo '### Signatures'
             echo
             echo '```'
-            # v3.2 and ML-DSA need JDK 24+ to be read at all (KeyFactory "ML-DSA").
-            J25="${{ steps.jdk25.outputs.path }}"
-            [ -x "$J25/bin/java" ] || J25="${JAVA_HOME_25_X64:-$JAVA_HOME}"
-            "$J25/bin/java" -jar "$BT37/lib/apksigner.jar" verify -v --print-certs \
-              dist/razrairdrop-release.apk 2>&1 \
-              | grep -E '^(Verifies|Verified using|Number of signers)|certificate (DN|SHA-256)' \
-              || echo 'could not verify'
+            printf '%s\n' "$VERIFY" \
+              | grep -E '^(Verifies|Verified using|Number of signers)|certificate (DN|SHA-256)'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
