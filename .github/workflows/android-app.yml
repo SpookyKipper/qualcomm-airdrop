@@ -96,11 +96,12 @@ jobs:
           fi
           keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android | tail -n 3
 
-      # v3.2 hybrid signing needs three entries in ONE keystore:
+      # v3.2 hybrid signing needs two keys in ONE keystore:
       #   <classical alias>  ECDSA P-384 (or RSA) - what Android < 17 verifies
       #   <pqc alias>        ML-DSA-65 - the post-quantum half
-      #   <root alias>       throwaway ancestor the two rotation lineages share
-      #                      (apksigner refuses a v3.2 block otherwise)
+      # and a third key both rotation lineages can be rooted at. If that one is
+      # absent (no <root alias> entry) scripts/build/sign_apk_hybrid.sh mints a
+      # throwaway ancestor in $RUNNER_TEMP instead, so two aliases are enough.
       # Secrets: ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD /
       #          ANDROID_CLASSICAL_ALIAS / ANDROID_PQC_ALIAS /
       #          ANDROID_ROOT_ALIAS (optional, defaults to rotation-root)

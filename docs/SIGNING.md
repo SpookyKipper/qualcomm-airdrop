@@ -34,14 +34,20 @@ key at all.
 
 ## 2. The keystore: three entries, one file
 
-`scripts/build/sign_apk_hybrid.sh` signs from a **single PKCS#12 keystore** with
-three aliases:
+`scripts/build/sign_apk_hybrid.sh` signs from a **single PKCS#12 keystore**. Two
+entries are required, the third is optional:
 
 | Alias (default name) | Key | Role |
 |---|---|---|
 | `hybrid-classical` | EC `secp384r1` (or RSA-4096) | the classical signer; also the ordinary v3.0 signer |
 | `hybrid-pqc` | `ML-DSA-65` | the post-quantum signer |
-| `rotation-root` | EC `secp384r1` | throwaway ancestor shared by both rotation lineages |
+| `rotation-root` | EC `secp384r1` | *optional* throwaway ancestor shared by both rotation lineages |
+
+If `rotation-root` is absent the script **mints one into a scratch keystore** in
+`$TMPDIR` for the run and leaves your file untouched, so a two-entry keystore is a
+perfectly valid configuration — see [§3](#3-why-a-third-alias-rotation-lineages).
+Adding it by hand only makes the lineages byte-stable across builds, which is a
+nicety, not a requirement.
 
 ```sh
 P='CHANGE_ME'   # PKCS12 keeps the key password equal to the store password
@@ -126,6 +132,29 @@ Two lineages rooted at *different* ancestors fail with:
 IllegalStateException: The signers in the hybrid signer config do not have the same signing history
 ```
 
+### The ancestor cannot be one of the two signing keys
+
+Reusing `hybrid-pqc` as the parent of both chains does **not** work, and this is
+worth knowing before trying to shrink the keystore:
+
+* a leaf used as its own parent produces a lineage containing the same
+  certificate twice, and apksigner refuses it outright —
+  `Encountered duplicate entries in SigningCertificateLineage at certificate #2.
+  All signing certificates should be unique`;
+* so a genuinely separate key is mandatory, and the minimum keystore really is
+  two signing keys plus an ancestor.
+
+Because the ancestor is throwaway, the script mints one when the keystore does not
+have `$ANDROID_ROOT_ALIAS`: a fresh EC P-384 keypair in `$TMPDIR/rotation-root.p12`,
+deleted with the rest of the scratch directory. That is safe — an APK's signing
+identity is the *leaf* certificate, which does not change between runs, and a
+lineage is only consulted when the leaf itself changes (i.e. on a real key
+rotation). The operator keystore is opened read-only; the script never adds
+entries to it.
+
+A stable ancestor is still nice to have, so if you can add the third alias, do.
+It also makes `apksigner verify --print-certs` output reproducible.
+
 ## 4. Repository configuration
 
 **Secrets** (Settings → Secrets and variables → Actions → *Secrets*):
@@ -136,7 +165,7 @@ IllegalStateException: The signers in the hybrid signer config do not have the s
 | `ANDROID_KEYSTORE_PASSWORD` | the PKCS#12 store password (also the key password) |
 | `ANDROID_CLASSICAL_ALIAS` | `hybrid-classical` |
 | `ANDROID_PQC_ALIAS` | `hybrid-pqc` |
-| `ANDROID_ROOT_ALIAS` | `rotation-root` (optional; this is the default) |
+| `ANDROID_ROOT_ALIAS` | `rotation-root` (optional; this is the default). If no such entry exists one is minted for the run |
 | `ANDROID_KEY_PASSWORD` | only for a JKS whose key password differs from the store password |
 
 Nothing else is required. With `ANDROID_KEYSTORE_BASE64` unset the job still
@@ -195,3 +224,27 @@ block is one signature *block* containing the hybrid pair.
 * **The lineage is rewritten on every run** because EC signatures are randomised,
   so the APK is not byte-reproducible. The *signing certificates* are stable,
   which is what matters for upgrades.
+
+## 8. Troubleshooting
+
+| `apksigner` says | What it means |
+|---|---|
+| `entry "rotation-root" does not contain a key` | the alias exists but holds a certificate, not a private key — or the keystore behind the secret is not the one you think. The script now notices this and mints a scratch ancestor instead of failing. |
+| `No key with alias` / `does not contain a key` for a signing alias | `ANDROID_CLASSICAL_ALIAS` / `ANDROID_PQC_ALIAS` do not match the aliases in the uploaded keystore. They are secrets, case-sensitive, and have to be updated whenever the keystore is replaced. |
+| `keystore password was incorrect` | `ANDROID_KEYSTORE_PASSWORD` is wrong, or `ANDROID_KEYSTORE_BASE64` is a truncated export. The script now fails on this before touching any signer. |
+| `The signers in the hybrid signer config do not have the same signing history` | the two lineages were not rooted at the same ancestor — only possible if you hand-craft them; the script derives both itself. |
+| `All signing certificates should be unique` | an ancestor was reused as a leaf. Pick a third, distinct key. |
+| `Failed to determine APK's minimum supported platform version` | the input APK is not a valid APK (empty or corrupt `AndroidManifest.xml`) — an upstream build problem, not a signing one. |
+
+The script prints the resolved keystore path and all three alias names up front, and
+dumps `keytool -list` whenever a signer fails to load, so a failing run names the
+aliases it actually found:
+
+```
+sign_apk_hybrid: keystore='/home/runner/work/_temp/release.p12' classical='classical-8' pqc='pq-9' ancestor='rotation-root'
+sign_apk_hybrid: entries in '/home/runner/work/_temp/release.p12':
+  Your keystore contains 3 entries
+  classical-8, Dec 9, 2026, PrivateKeyEntry,
+  pq-9, Dec 9, 2026, PrivateKeyEntry,
+  rotation-root, Dec 9, 2026, PrivateKeyEntry,
+```

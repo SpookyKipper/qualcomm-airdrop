@@ -18,14 +18,15 @@
 #   ANDROID_KEYSTORE_PASSWORD=... \
 #   ANDROID_CLASSICAL_ALIAS=hybrid-classical \
 #   ANDROID_PQC_ALIAS=hybrid-pqc \
-#     scripts/build/sign_apk_hybrid.sh in.apk out.apk
+#     scripts/build/sign_apk_hybrid.sh release.p12 in.apk out.apk
 #
 # Environment:
 #   ANDROID_KEYSTORE_PASSWORD  store password (PKCS12: also the key password)  [required]
 #   ANDROID_CLASSICAL_ALIAS    alias of the classical key                      [required]
 #   ANDROID_PQC_ALIAS          alias of the ML-DSA key                         [required]
-#   ANDROID_ROOT_ALIAS         alias used as the shared rotation ancestor      [rotation-root]
+#   ANDROID_ROOT_ALIAS         name of the shared rotation ancestor            [rotation-root]
 #   APKSIGNER                  apksigner to run                                [apksigner]
+#   KEYTOOL                    keytool to run                                  [next to java]
 #   HYBRID_MIN_SDK             first SDK using the v3.2 block                  [37]
 #   MIN_SDK_OVERRIDE           pass --min-sdk-version to sign and verify       [from manifest]
 #   KEYSTORE                   keystore to read                                [from $1]
@@ -34,10 +35,20 @@
 # unless both hybrid signers carry a --signer-lineage, and it rejects the pair
 # unless the two lineages share their whole history except the leaf
 # (SigningCertificateLineage.containsSameHistory compares every certificate but
-# the last one). So both chains are rooted at one throwaway ancestor:
+# the last one). So both chains are rooted at one shared ancestor:
 #   rotation-root -> hybrid-classical
 #   rotation-root -> hybrid-pqc
 # The ancestor never signs an APK; it only makes the two histories agree.
+#
+# The ancestor has to be a third key. It cannot be one of the two leaves: a
+# leaf cannot be its own parent, and apksigner rejects a lineage that contains
+# the same certificate twice ("All signing certificates should be unique"), so
+# it cannot parent both chains either. If the keystore already holds
+# $ANDROID_ROOT_ALIAS we use it; otherwise one is minted into a scratch
+# keystore in $TMPDIR and the operator's keystore is never written to. A fresh
+# ancestor per run is harmless: the APK's signing identity is the leaf
+# certificate, which does not change, and an ancestor is only ever consulted
+# when the leaf certificate itself changes.
 
 set -euo pipefail
 
@@ -60,6 +71,14 @@ HYBRID_MIN_SDK="${HYBRID_MIN_SDK:-37}"
 command -v "$APKSIGNER" >/dev/null 2>&1 || die "apksigner not on PATH"
 command -v java >/dev/null 2>&1 || die "java not on PATH (JDK 24+ required)"
 
+# keytool has to be the one from the JDK that apksigner runs on: a JDK 21 keytool
+# cannot even parse an ML-DSA entry. Prefer the JDK that owns `java`.
+if [ -z "${KEYTOOL:-}" ]; then
+  KEYTOOL="$(dirname "$(command -v java)")/keytool"
+  [ -x "$KEYTOOL" ] || KEYTOOL=keytool
+fi
+command -v "$KEYTOOL" >/dev/null 2>&1 || die "keytool not on PATH (it ships with the JDK)"
+
 # Export so apksigner can read them with --ks-pass env: / --key-pass env:
 # rather than putting the password on its command line.
 export ANDROID_KEYSTORE_PASSWORD
@@ -76,6 +95,12 @@ if [ -n "${ANDROID_KEY_PASSWORD:-}" ]; then
   KEY_PW_ENV=env:ANDROID_KEY_PASSWORD
 fi
 
+# Prove the store opens before using it. keytool writes its failures to stdout,
+# so the exit code is the only reliable signal - and "wrong password" and "no
+# such alias" would otherwise look identical.
+"$KEYTOOL" -list -keystore "$KEYSTORE" -storepass:env ANDROID_KEYSTORE_PASSWORD >/dev/null 2>&1 \
+  || die "cannot open '$KEYSTORE' with ANDROID_KEYSTORE_PASSWORD - wrong password, or not a keystore"
+
 MIN_SDK_ARGS=()
 if [ -n "${MIN_SDK_OVERRIDE:-}" ]; then
   MIN_SDK_ARGS=(--min-sdk-version "$MIN_SDK_OVERRIDE")
@@ -84,16 +109,67 @@ fi
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-echo "sign_apk_hybrid: $(command -v "$APKSIGNER") / $(java -version 2>&1 | head -n1)"
+echo "sign_apk_hybrid: $(command -v "$APKSIGNER") / $(java -version 2>&1 | head -n1) / $(command -v "$KEYTOOL")"
+echo "sign_apk_hybrid: keystore='$KEYSTORE' classical='$ANDROID_CLASSICAL_ALIAS' pqc='$ANDROID_PQC_ALIAS' ancestor='$ROOT_ALIAS'"
+
+# When something cannot be loaded apksigner only names the alias it wanted, not
+# the ones that are there - nor whether they hold a key at all. Print the whole
+# inventory so the next run is diagnosable.
+dump_aliases() {
+  echo "sign_apk_hybrid: entries in '$KEYSTORE':" >&2
+  "$KEYTOOL" -list -keystore "$KEYSTORE" -storepass:env ANDROID_KEYSTORE_PASSWORD 2>&1 \
+    | sed 's/^/  /' >&2 || true
+}
+
+# The shared ancestor: reuse the one in the keystore when it is there, otherwise
+# mint a throwaway into the scratch dir. $ROOT_KS / $ROOT_*_PW_ENV feed
+# rotate_lineage; the operator's keystore stays read-only in both cases.
+ROOT_KS="$KEYSTORE"
+ROOT_PW_ENV="$PW_ENV"
+ROOT_KEY_PW_ENV="$KEY_PW_ENV"
+
+if [ "$ROOT_ALIAS" = "$ANDROID_CLASSICAL_ALIAS" ] || [ "$ROOT_ALIAS" = "$ANDROID_PQC_ALIAS" ]; then
+  die "ANDROID_ROOT_ALIAS ('$ROOT_ALIAS') is one of the signing aliases; it must be a separate key. Unset it and one is minted automatically."
+fi
+
+if ROOT_ENTRY="$("$KEYTOOL" -list -keystore "$KEYSTORE" -storepass:env ANDROID_KEYSTORE_PASSWORD \
+     -alias "$ROOT_ALIAS" 2>/dev/null)"; then
+  ROOT_EXISTS=1
+else
+  ROOT_ENTRY=""
+  ROOT_EXISTS=0
+fi
+
+if grep -q 'PrivateKeyEntry' <<<"$ROOT_ENTRY"; then
+  echo "sign_apk_hybrid: rotation ancestor '$ROOT_ALIAS' found in the keystore"
+else
+  ROOT_KS="$WORK/rotation-root.p12"
+  if [ "$ROOT_EXISTS" = 1 ]; then
+    # e.g. a trustedCertEntry: apksigner would say 'does not contain a key'.
+    echo "sign_apk_hybrid: '$ROOT_ALIAS' exists but holds no private key - using a scratch ancestor instead"
+  else
+    echo "sign_apk_hybrid: no '$ROOT_ALIAS' entry in the keystore - minting a throwaway EC P-384 ancestor"
+  fi
+  "$KEYTOOL" -genkeypair \
+    -keystore "$ROOT_KS" -storetype PKCS12 \
+    -storepass:env ANDROID_KEYSTORE_PASSWORD -keypass:env ANDROID_KEYSTORE_PASSWORD \
+    -alias "$ROOT_ALIAS" -keyalg EC -groupname secp384r1 -validity 10000 \
+    -dname "CN=qualcomm-airdrop throwaway rotation ancestor" >/dev/null 2>&1 \
+    || { dump_aliases; die "could not mint the throwaway rotation ancestor with keytool"; }
+  # The scratch store has one password for both roles, unlike a legacy JKS.
+  ROOT_PW_ENV="$PW_ENV"
+  ROOT_KEY_PW_ENV="$PW_ENV"
+fi
 
 # One lineage per hybrid signer, both rooted at the same ancestor.
 rotate_lineage() { # <new-alias> <out-file>
   local new_alias="$1" out="$2"
   "$APKSIGNER" rotate --out "$out" \
-    --old-signer --ks "$KEYSTORE" --ks-key-alias "$ROOT_ALIAS" \
-      --ks-pass "$PW_ENV" --key-pass "$KEY_PW_ENV" \
+    --old-signer --ks "$ROOT_KS" --ks-key-alias "$ROOT_ALIAS" \
+      --ks-pass "$ROOT_PW_ENV" --key-pass "$ROOT_KEY_PW_ENV" \
     --new-signer --ks "$KEYSTORE" --ks-key-alias "$new_alias" \
-      --ks-pass "$PW_ENV" --key-pass "$KEY_PW_ENV"
+      --ks-pass "$PW_ENV" --key-pass "$KEY_PW_ENV" \
+    || { dump_aliases; die "apksigner rotate failed for '$new_alias'"; }
   [ -s "$out" ] || die "apksigner rotate produced no lineage for $new_alias"
 }
 
@@ -118,6 +194,7 @@ if ! "$APKSIGNER" sign \
   --hybrid-min-sdk-version "$HYBRID_MIN_SDK" \
   --out "$OUT_APK" "$IN_APK"; then
   rm -f "$OUT_APK"
+  dump_aliases
   die "apksigner sign failed"
 fi
 
@@ -128,6 +205,7 @@ fi
 echo "sign_apk_hybrid: verifying"
 VERIFY_OUT="$("$APKSIGNER" verify -v --print-certs "${MIN_SDK_ARGS[@]}" "$OUT_APK" 2>&1)" || {
   echo "$VERIFY_OUT" >&2
+  dump_aliases
   die "apksigner verify failed"
 }
 printf '%s\n' "$VERIFY_OUT" | grep -E '^(Verifies|Verified using|Number of signers)' || true
