@@ -129,6 +129,9 @@ jobs:
       - name: Sign release APK (APK Signature Scheme v3.2 hybrid)
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          # only needed for a legacy JKS whose key password differs from the store one;
+          # PKCS12 keeps them equal, so this stays empty there
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           ANDROID_CLASSICAL_ALIAS: ${{ secrets.ANDROID_CLASSICAL_ALIAS }}
           ANDROID_PQC_ALIAS: ${{ secrets.ANDROID_PQC_ALIAS }}
           ANDROID_ROOT_ALIAS: ${{ secrets.ANDROID_ROOT_ALIAS }}

@@ -65,6 +65,17 @@ command -v java >/dev/null 2>&1 || die "java not on PATH (JDK 24+ required)"
 export ANDROID_KEYSTORE_PASSWORD
 PW_ENV=env:ANDROID_KEYSTORE_PASSWORD
 
+# PKCS12 keeps the key password equal to the store password, which is what one
+# variable assumes. A legacy JKS can hold a different key password per entry, so
+# allow it to be supplied separately - it still has to be one value for all three
+# aliases, because apksigner takes a single --key-pass per signer and this script
+# feeds the same one to each.
+KEY_PW_ENV="$PW_ENV"
+if [ -n "${ANDROID_KEY_PASSWORD:-}" ]; then
+  export ANDROID_KEY_PASSWORD
+  KEY_PW_ENV=env:ANDROID_KEY_PASSWORD
+fi
+
 MIN_SDK_ARGS=()
 if [ -n "${MIN_SDK_OVERRIDE:-}" ]; then
   MIN_SDK_ARGS=(--min-sdk-version "$MIN_SDK_OVERRIDE")
@@ -79,8 +90,10 @@ echo "sign_apk_hybrid: $(command -v "$APKSIGNER") / $(java -version 2>&1 | head 
 rotate_lineage() { # <new-alias> <out-file>
   local new_alias="$1" out="$2"
   "$APKSIGNER" rotate --out "$out" \
-    --old-signer --ks "$KEYSTORE" --ks-key-alias "$ROOT_ALIAS" --ks-pass "$PW_ENV" \
-    --new-signer --ks "$KEYSTORE" --ks-key-alias "$new_alias" --ks-pass "$PW_ENV"
+    --old-signer --ks "$KEYSTORE" --ks-key-alias "$ROOT_ALIAS" \
+      --ks-pass "$PW_ENV" --key-pass "$KEY_PW_ENV" \
+    --new-signer --ks "$KEYSTORE" --ks-key-alias "$new_alias" \
+      --ks-pass "$PW_ENV" --key-pass "$KEY_PW_ENV"
   [ -s "$out" ] || die "apksigner rotate produced no lineage for $new_alias"
 }
 
@@ -94,13 +107,13 @@ echo "sign_apk_hybrid: signing $IN_APK -> $OUT_APK"
 # v3.0 / v3.1 block used by every device below the v3.2 platform; the next two
 # are the hybrid pair. v3.2 requires both hybrid signers to target the same SDK.
 if ! "$APKSIGNER" sign \
-  --ks "$KEYSTORE" --ks-key-alias "$ANDROID_CLASSICAL_ALIAS" --ks-pass "$PW_ENV" --key-pass "$PW_ENV" \
+  --ks "$KEYSTORE" --ks-key-alias "$ANDROID_CLASSICAL_ALIAS" --ks-pass "$PW_ENV" --key-pass "$KEY_PW_ENV" \
   "${MIN_SDK_ARGS[@]}" \
   --next-signer \
-  --ks "$KEYSTORE" --ks-key-alias "$ANDROID_CLASSICAL_ALIAS" --ks-pass "$PW_ENV" --key-pass "$PW_ENV" \
+  --ks "$KEYSTORE" --ks-key-alias "$ANDROID_CLASSICAL_ALIAS" --ks-pass "$PW_ENV" --key-pass "$KEY_PW_ENV" \
   --hybrid-signer-role classical --signer-lineage "$WORK/lineage-classical.bin" \
   --next-signer \
-  --ks "$KEYSTORE" --ks-key-alias "$ANDROID_PQC_ALIAS" --ks-pass "$PW_ENV" --key-pass "$PW_ENV" \
+  --ks "$KEYSTORE" --ks-key-alias "$ANDROID_PQC_ALIAS" --ks-pass "$PW_ENV" --key-pass "$KEY_PW_ENV" \
   --hybrid-signer-role pqc --signer-lineage "$WORK/lineage-pqc.bin" \
   --hybrid-min-sdk-version "$HYBRID_MIN_SDK" \
   --out "$OUT_APK" "$IN_APK"; then

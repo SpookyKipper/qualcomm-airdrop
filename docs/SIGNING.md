@@ -70,6 +70,36 @@ base64 -w0 release.p12 > release.p12.b64
 larger signature. `ML-DSA-44` does sign and verify with build-tools 37, but it is
 the lowest security level and buys nothing here.
 
+### Format: PKCS12, not JKS
+
+Both work — a JKS with the same three aliases signs an identical v3.2 APK, which
+was verified end to end. PKCS12 is still the right choice:
+
+| | PKCS12 (`.p12`) | JKS (`.jks`) |
+|---|---|---|
+| ML-DSA-65 key | yes | yes |
+| Per-key password | no — `keytool` warns `Different store and key passwords not supported for PKCS12 KeyStores. Ignoring user-specified -keypass value.` | yes, which is a trap: one password is fed to every signer, so a mixed JKS fails with `Wrong password?` / `Failed to load signer` |
+| Private-key protection | AES-256 + PBKDF2 (modern JDK) | legacy SHA-1 based `KeyProtector` |
+| Other tooling | `openssl pkcs12`, Android Studio, every secret store | none |
+| `keytool` output | quiet | prints a *"proprietary format, migrate to PKCS12"* warning on every command |
+
+One password for the whole file is exactly what this pipeline assumes, so PKCS12
+and the script agree by construction.
+
+If you already built a JKS:
+
+```sh
+keytool -importkeystore \
+  -srckeystore release.jks -srcstoretype JKS -srcstorepass "$P" \
+  -destkeystore release.p12 -deststoretype PKCS12 -deststorepass "$P"
+```
+
+A JKS *is* usable as-is provided every entry shares one key password; supply it as
+the optional `ANDROID_KEY_PASSWORD` secret (`scripts/build/sign_apk_hybrid.sh`
+otherwise reuses the store password, which is the PKCS12 behaviour). The file
+extension means nothing to `apksigner` or to the script — only to `keytool`, which
+needs `-storetype JKS` when reading one.
+
 ## 3. Why a third alias (rotation lineages)
 
 `apksigner` refuses to write a v3.2 block unless **both** hybrid signers carry
@@ -107,6 +137,7 @@ IllegalStateException: The signers in the hybrid signer config do not have the s
 | `ANDROID_CLASSICAL_ALIAS` | `hybrid-classical` |
 | `ANDROID_PQC_ALIAS` | `hybrid-pqc` |
 | `ANDROID_ROOT_ALIAS` | `rotation-root` (optional; this is the default) |
+| `ANDROID_KEY_PASSWORD` | only for a JKS whose key password differs from the store password |
 
 Nothing else is required. With `ANDROID_KEYSTORE_BASE64` unset the job still
 builds, and the release APK simply keeps the CI debug signature.
