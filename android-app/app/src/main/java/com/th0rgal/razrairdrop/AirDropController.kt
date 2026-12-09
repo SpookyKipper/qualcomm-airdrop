@@ -91,6 +91,8 @@ data class AirDropState(
     val channel: Int = 6,
     val freq: Int = 2437,
     val mac: String = "02:17:f2:60:00:02",
+    /** A fresh AWDL MAC on every enable; the station MAC is never touched. */
+    val randomMac: Boolean = false,
     val autoStart: Boolean = false,
     val loadAtBoot: Boolean = false,
     val bootService: Boolean = true,
@@ -254,6 +256,7 @@ object AirDropController {
         channel: Int,
         speedProfile: String = "max",
         searchSeconds: Int = 5,
+        randomMac: Boolean = false,
         autoStart: Boolean,
         restoreOnOff: Boolean = false,
         context: Context? = null,
@@ -265,6 +268,7 @@ object AirDropController {
             append(" --channel ").append(channel)
             append(" --speed ").append(shellQuote(speedProfile))
             append(" --search-seconds ").append(searchSeconds.coerceIn(1, 30))
+            append(" --random-mac ").append(if (randomMac) "1" else "0")
             append(" --auto-start ").append(if (autoStart) "1" else "0")
             append(" --restore-on-off ").append(if (restoreOnOff) "1" else "0")
         }
@@ -532,6 +536,7 @@ object AirDropController {
             channel = obj.optInt("channel", 6),
             freq = obj.optInt("freq", 2437),
             mac = obj.optString("mac", "02:17:f2:60:00:02"),
+            randomMac = obj.optBoolean("random_mac", false),
             autoStart = obj.optBoolean("auto_start", false),
             loadAtBoot = obj.optBoolean("load_at_boot", false),
             bootService = obj.optBoolean("boot_service", true),

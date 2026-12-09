@@ -266,7 +266,8 @@ regression.
 ### Advertising identity (optional, 2.0.8)
 
 The AWDL interface keeps a fixed MAC by default. To re-roll it on every enable — which is what an
-Apple device sees on the AWDL/NDI interfaces; the station's own MAC is never touched:
+Apple device sees on the AWDL/NDI interfaces; the station's own MAC is never touched — either
+flip **Random AirDrop address** in the app (the current address is shown under the switch) or:
 
 ```sh
 sh $MOD/bin/airdropctl set-config --random-mac 1

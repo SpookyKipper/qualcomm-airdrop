@@ -177,6 +177,7 @@ private fun AirDropSettingsScreen(
     var channelInput by remember { mutableIntStateOf(state.channel) }
     var searchInput by remember { mutableIntStateOf(state.searchSeconds) }
     var speedInput by remember { mutableStateOf(state.speedProfile) }
+    var randomMacInput by remember { mutableStateOf(state.randomMac) }
     var autoStartInput by remember { mutableStateOf(state.autoStart) }
     var restoreOnOffInput by remember { mutableStateOf(state.restoreOnOff) }
     var convertLivePhotosInput by remember { mutableStateOf(MotionPhotoConverter.isEnabled(context)) }
@@ -194,6 +195,7 @@ private fun AirDropSettingsScreen(
             channelInput = s.channel
             searchInput = s.searchSeconds
             speedInput = s.speedProfile
+            randomMacInput = s.randomMac
             autoStartInput = s.autoStart
             restoreOnOffInput = s.restoreOnOff
         }
@@ -769,6 +771,38 @@ private fun AirDropSettingsScreen(
                             }
                         }
 
+                        // Fresh AWDL MAC per enable. Only awdl0/awdlmon0/awdlndi0 change;
+                        // wlan0 keeps its station address, and the AirDrop name (mDNS
+                        // instance id) is persisted separately so it never churns.
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Random AirDrop address",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.fgStrong,
+                                )
+                                Text(
+                                    text = "New AWDL MAC every time AirDrop turns on. Your Wi-Fi address is not changed.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.fgMuted,
+                                )
+                                Text(
+                                    text = "now ${state.mac}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.fgSubtle,
+                                    fontFamily = FontFamily.Monospace,
+                                )
+                            }
+                            Switch(
+                                checked = randomMacInput,
+                                onCheckedChange = { randomMacInput = it; configDirty = true },
+                            )
+                        }
+
                         // Auto-start on boot
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -897,6 +931,7 @@ private fun AirDropSettingsScreen(
                                                 channel = channelInput,
                                                 speedProfile = speedInput,
                                                 searchSeconds = searchInput,
+                                                randomMac = randomMacInput,
                                                 autoStart = autoStartInput,
                                                 restoreOnOff = restoreOnOffInput,
                                                 context = context,
