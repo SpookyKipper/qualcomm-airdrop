@@ -558,8 +558,24 @@ check_rx_log() {
 
   [ "$rxlog_active" = "1" ] || return 0
 
-  # Still waiting for the user to answer: nothing to report yet.
-  [ -f "$PENDING_FILE" ] && return 0
+  # Still waiting for the user to answer.
+  if [ -f "$PENDING_FILE" ]; then
+    # owly answers its own prompt with nothing when the ask window expires: the
+    # sender is told the offer was declined and the receiver moves on. Clear the
+    # card instead of leaving an Accept button that can no longer answer, and say
+    # so in the log - a prompt nobody saw is then visible afterwards.
+    _to="$(grep -n 'timed out' "$RX_LOG" 2>/dev/null | tail -n 1 | cut -d: -f1)"
+    case "$_to" in ''|*[!0-9]*) _to=0 ;; esac
+    if [ "$_to" -gt 0 ] && [ "$_to" -gt "$rxlog_offer_ln" ]; then
+      log "offer from '$rx_sender' expired unanswered; owly declined it"
+      rm -f "$PENDING_FILE"
+      bcast_rx declined -1 "no answer" 0 0
+      rxlog_reset
+      rx_active=0
+      refresh_state
+    fi
+    return 0
+  fi
 
   rxlog_progress
   rxlog_finish
@@ -674,7 +690,7 @@ idle_sig() {
   printf '%s:%s:%s:%s:%s:%s' "$_drv" "$_en" "$_st" "$_rx" "$_pe" "$_er"
 }
 
-log "started pid=$$ (auto-off=${DISCOVERABLE_TIMEOUT_SECS}s)"
+log "started pid=$$ version=$(sed -n 's/^version=//p' "$SCRIPT_DIR/../module.prop" 2>/dev/null | head -n1) (auto-off=${DISCOVERABLE_TIMEOUT_SECS}s)"
 tick=0
 last_idle_sig=""
 while true; do

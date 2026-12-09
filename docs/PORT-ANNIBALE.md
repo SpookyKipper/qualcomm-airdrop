@@ -1635,3 +1635,43 @@ MAC is then no longer a stable identity, `0009` moved the mDNS instance id to `O
 persisted in `/data/adb/poco-f8-pro-airdrop/mdns_id` and reused forever — otherwise randomising the
 MAC would have resurrected the ghost "POCO F8 Pro" entries that patch was written to kill.
 `cargo check -p owly-cli` passes on the amended patch against the pinned `9d4b0fe`.
+
+### 18.21 Two ways Ask mode lost the offer (2026-12-09)
+
+On hardware: the iPad said "share declined" and the island never appeared. Both halves were real
+defects, not one.
+
+**The daemon that was running was not the daemon that was installed.** `start_daemon()` bailed out
+whenever `airdropd.pid` was alive, and neither `down`/`up` nor `cmd_stop` ever stopped the daemon —
+only a reboot did. So flashing an update on a booted phone left the **previous** `airdropd` in RAM
+with its previous behaviour. 2.0.8 added offer detection to `bin/airdropd`; a phone that reflashed
+without rebooting kept running the 2.0.7 daemon, which has no detection at all — no `pending.txt`,
+no `ACTION_INCOMING_REQUEST`, no island card, nothing to tap. `start_daemon` now stamps the size and
+mtime of the binary it launched (`$RUN_DIR/airdropd.stamp`) and restarts the daemon when the file on
+disk no longer matches. `status` also reports `"module_version"` and the daemon logs its version at
+start, so "which code is live" stops being a guess.
+
+**owly declines after 15 s.** `run_receiver` in the *unpatched* CLI is:
+
+```rust
+eprint!("accept? [y/N] ");
+// ASK-2: the receiver declines by itself after 15 s.
+let answer = tokio::time::timeout(Duration::from_secs(15), stdin.next_line()).await;
+match answer {
+    Ok(Ok(Some(line))) if line.trim().eq_ignore_ascii_case("y") => request.accept(),
+    Ok(_) => request.decline(),          // any non-"y", including EOF
+    Err(_) => eprintln!("\ntimed out"),  // declines the connection by dropping it
+}
+```
+
+either branch ends the offer, and the sender sees "declined". Fifteen seconds to notice a
+notification, unlock and tap is not a human window — and the Android island card is posted with
+`setTimeoutAfter(120_000)`, so the two ends disagreed by design. `0011-owly-ask-timeout.patch` lifts
+it to 120 s (`ASK_TIMEOUT_SECS`), matching the card. `airdropd` additionally watches for the
+`timed out` line: if the offer is still pending it clears `pending.txt`, broadcasts `declined` and
+logs `offer from '<sender>' expired unanswered; owly declined it`, so a prompt nobody saw is at least
+visible afterwards instead of leaving an Accept button that answers into a closed FIFO.
+
+Recovery without a new build: `kill $(cat /data/local/tmp/awdl/airdropd.pid)` and toggle AirDrop —
+`start_daemon` then launches the binary that is actually installed. Confirmed by the daemon's start
+line, which now carries the module version.

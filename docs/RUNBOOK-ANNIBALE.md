@@ -326,6 +326,29 @@ su -c 'timeout 3 cat /sys/module/qca_cld3_kiwi_v2/parameters/awdl_status; echo r
   Reboot: nothing is written to `/boot`, `/vendor` or `/system`, so a reboot always restores the
   stock driver. Then `airdropctl load` again and send the `dmesg` tail.
 
+## If an incoming Ask never appears (and the sender says "declined")
+
+Two causes, both fixed in **2.0.9**, and one of them applies to any version you flashed without
+rebooting:
+
+```sh
+su -c 'head -1 /data/local/tmp/awdl/airdropd.log'      # started ... version=?
+su -c 'grep -o "module_version[^,]*" /data/local/tmp/awdl/state.json'
+```
+
+- **The daemon is older than the module.** `airdropd` runs forever and `start_daemon` used to leave
+  a live pid alone, so a reflash on a booted phone kept the previous daemon — with the previous
+  behaviour — until reboot. 2.0.9 restarts it when `bin/airdropd` changes. On an older module:
+  `su -c 'kill $(cat /data/local/tmp/awdl/airdropd.pid)'`, then toggle AirDrop to start the installed
+  one.
+- **You missed the 15 s window.** Before `0011`, `owly` declined an offer nobody answered within 15 s,
+  while the island card stayed up for 120 s. 2.0.9 raises the window to 120 s and, if it expires,
+  clears the card, broadcasts `declined` and logs `expired unanswered`.
+
+So: the card appears within a second of the iPad offering, and you have two minutes. If neither
+happens, send `su -c 'tail -40 /data/local/tmp/awdl/receive.log'` and the daemon log — the offer
+block and the `accept? [y/N]` prompt are both in there.
+
 ## Upgrade test — 2.0.1 → 2.0.2 (do this once, in order)
 
 2.0.1 shipped a broken installer: it wrote the `/data/adb/ksu/bin/airdropctl` shim through a

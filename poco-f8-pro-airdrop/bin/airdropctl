@@ -256,13 +256,31 @@ stop_pidfile() {
   rm -f "$pf"
 }
 
+# Identity of the daemon binary on disk, so a module update can be noticed by a
+# daemon that is already running (see start_daemon).
+daemon_stamp() {
+  _b="$MODDIR/bin/airdropd"
+  [ -f "$_b" ] || { printf 'missing'; return 0; }
+  printf '%s:%s' "$(wc -c < "$_b" 2>/dev/null | tr -cd '0-9')" \
+    "$(stat -c %Y "$_b" 2>/dev/null || echo 0)"
+}
+
 start_daemon() {
-  read_pid "$RUN_DIR/airdropd.pid" >/dev/null && return 0
   [ -x "$MODDIR/bin/airdropd" ] || return 0
+  _stamp="$(daemon_stamp)"
+  if read_pid "$RUN_DIR/airdropd.pid" >/dev/null; then
+    # A running daemon survives both `down`/`up` and a module update, so a
+    # reflash on a booted phone used to keep the *old* daemon (and its old
+    # behaviour) alive until reboot. Restart it when the file on disk changed.
+    [ "$_stamp" = "$(cat "$RUN_DIR/airdropd.stamp" 2>/dev/null || true)" ] && return 0
+    echo "airdropd: binary changed, restarting the daemon" >&2
+    stop_pidfile "$RUN_DIR/airdropd.pid"
+  fi
   : > "$RUN_DIR/airdropd.log"
   chmod 0644 "$RUN_DIR/airdropd.log" 2>/dev/null || true
   CTL="$MODDIR/bin/airdropctl" RUN_DIR="$RUN_DIR" \
     nohup "$MODDIR/bin/airdropd" </dev/null >> "$RUN_DIR/airdropd.log" 2>&1 &
+  printf '%s\n' "$_stamp" > "$RUN_DIR/airdropd.stamp"
 }
 
 is_driver_loaded() {
@@ -1313,6 +1331,7 @@ emit_state_json() {
   printf '"freq":%s,' "$AWDL_FREQ"
   printf '"mac":"%s",' "$(json_escape "$AWDL_MAC")"
   printf '"random_mac":%s,' "$([ "$RANDOM_MAC" = "1" ] && echo true || echo false)"
+  printf '"module_version":"%s",' "$(json_escape "$(sed -n 's/^version=//p' "$MODDIR/module.prop" 2>/dev/null | head -n1)")"
   printf '"mdns_id":"%s",' "$(json_escape "$(mdns_id 2>/dev/null || true)")"
   printf '"auto_start":%s,' "$([ "$AUTO_START" = "1" ] && echo true || echo false)"
   printf '"load_at_boot":false,'
