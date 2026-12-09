@@ -242,21 +242,6 @@ jobs:
             echo '</details>'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Sign bundle (ML-DSA-65, detached)
-        env:
-          PQ_MLDSA65_SECRET_KEY_BASE64: ${{ secrets.PQ_MLDSA65_SECRET_KEY_BASE64 }}
-          PQ_MLDSA65_PUBLIC_KEY_BASE64: ${{ vars.PQ_MLDSA65_PUBLIC_KEY_BASE64 }}
-        run: |
-          if [ -z "${PQ_MLDSA65_SECRET_KEY_BASE64:-}" ]; then
-            echo "No PQ_MLDSA65_SECRET_KEY_BASE64: bundle stays ECDSA/RSA-signed only."
-            exit 0
-          fi
-          cd work/out
-          files=$(ls *.zip 2>/dev/null || true)
-          [ -n "$files" ] || { echo "no bundle to sign"; exit 0; }
-          bash ../../scripts/build/sign_pqc.sh $files
-          ls -l *.mldsa65.sig mldsa65-public-key.txt
-
       - name: Upload module artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -265,8 +250,6 @@ jobs:
             work/out/*.ko
             work/out/*_abi_report.json
             work/out/*.zip
-            work/out/*.mldsa65.sig
-            work/out/mldsa65-public-key.txt
             work/Module.symvers
           if-no-files-found: error
           retention-days: 30

@@ -9,10 +9,12 @@ on:
   push:
     paths:
       - 'android-app/**'
+      - 'scripts/build/sign_apk_hybrid.sh'
       - '.github/workflows/android-app.yml'
   pull_request:
     paths:
       - 'android-app/**'
+      - 'scripts/build/sign_apk_hybrid.sh'
       - '.github/workflows/android-app.yml'
 
 permissions:
@@ -31,6 +33,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # JDK 25 is only for the signing step: keytool needs it to hold an ML-DSA
+      # key and apksigner needs it to sign and verify one. Gradle/AGP stay on 17
+      # (the next step), which is what they support.
+      - name: Set up JDK 25 (ML-DSA for APK Signature Scheme v3.2)
+        id: jdk25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -39,7 +51,9 @@ jobs:
 
       # The runner image ships the SDK; android-actions/setup-android v3 fails on it
       # because it still asks sdkmanager for the long-removed "tools" package.
-      - name: Install platform 35 and build-tools 35.0.0
+      # build-tools 35 is what AGP compiles with; 37 is the first release whose
+      # apksigner understands --hybrid-signer-role (APK Signature Scheme v3.2).
+      - name: Install platform 35, build-tools 35 and 37
         run: |
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
@@ -50,7 +64,8 @@ jobs:
             exit 1
           fi
           printf 'y\n' | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0" \
+            "build-tools;37.0.0" "platform-tools"
           ls "$SDK/platforms" "$SDK/build-tools"
 
       - name: Set up Gradle
@@ -58,15 +73,11 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
-      # Release is signed with AGP's "debug" signing config, so the keystore has to be the
-      # same on every run or each build gets a different signer and installing over the
-      # previous one fails with INSTALL_FAILED_UPDATE_INCOMPATIBLE.
-      #
-      # Caching the single file did not work: AGP creates it during the build, so at the
-      # post-job save the path did not exist yet and the action logged "Path(s) specified
-      # in the action for caching do(es) not exist, hence no cache is being saved" - every
-      # run generated a fresh key. Cache the directory and create the key up front, so the
-      # first run has something to save and later runs reuse it.
+      # The debug keystore is still needed: `assembleRelease` always signs something, and
+      # without the hybrid keystore secrets it is what ships. Caching the single file never
+      # worked - AGP only creates it during the build, so the post-job save found nothing and
+      # every run minted a fresh key. Cache the directory and create the key up front so the
+      # first run has something to save.
       - name: Restore debug keystore
         uses: actions/cache@v4
         with:
@@ -85,31 +96,25 @@ jobs:
           fi
           keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android | tail -n 3
 
-      # Optional: a real release key. Add these repository secrets and the release build
-      # switches signer automatically; without them it keeps using the cached debug key.
-      #   ANDROID_KEYSTORE_BASE64     base64 -w0 release.jks
-      #   ANDROID_KEYSTORE_PASSWORD   store password
-      #   ANDROID_KEY_ALIAS           key alias
-      #   ANDROID_KEY_PASSWORD        key password
-      - name: Prepare release keystore
+      # v3.2 hybrid signing needs three entries in ONE keystore:
+      #   <classical alias>  ECDSA P-384 (or RSA) - what Android < 17 verifies
+      #   <pqc alias>        ML-DSA-65 - the post-quantum half
+      #   <root alias>       throwaway ancestor the two rotation lineages share
+      #                      (apksigner refuses a v3.2 block otherwise)
+      # Secrets: ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD /
+      #          ANDROID_CLASSICAL_ALIAS / ANDROID_PQC_ALIAS /
+      #          ANDROID_ROOT_ALIAS (optional, defaults to rotation-root)
+      # Without them the release APK keeps its debug signature, as before.
+      - name: Prepare hybrid signing keystore
         env:
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KS_STORE_PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KS_KEY_PW: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ -z "$KS_B64" ]; then
-            echo "No ANDROID_KEYSTORE_BASE64: release will be signed with the debug key."
+            echo "No ANDROID_KEYSTORE_BASE64: release APK will stay debug-signed."
             exit 0
           fi
-          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
-          {
-            echo "storeFile=$RUNNER_TEMP/release.jks"
-            echo "storePassword=$KS_STORE_PW"
-            echo "keyAlias=$KS_ALIAS"
-            echo "keyPassword=$KS_KEY_PW"
-          } > android-app/keystore.properties
-          keytool -list -keystore "$RUNNER_TEMP/release.jks" -storepass "$KS_STORE_PW" | tail -n 2
+          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.p12"
+          echo "HYBRID_KEYSTORE=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
 
       - name: Build
         working-directory: android-app
@@ -118,16 +123,38 @@ jobs:
             -Porg.gradle.jvmargs=-Xmx3g \
             assembleDebug assembleRelease
 
-      - name: Collect artifacts
+      # AGP can only emit v1 / v2 / v3.0 signatures, so the release APK is built
+      # normally and then re-signed with apksigner from build-tools 37, which
+      # strips Gradle's signature and writes a v3.2 hybrid block on top.
+      - name: Sign release APK (APK Signature Scheme v3.2 hybrid)
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_CLASSICAL_ALIAS: ${{ secrets.ANDROID_CLASSICAL_ALIAS }}
+          ANDROID_PQC_ALIAS: ${{ secrets.ANDROID_PQC_ALIAS }}
+          ANDROID_ROOT_ALIAS: ${{ secrets.ANDROID_ROOT_ALIAS }}
         run: |
           mkdir -p dist
           cp android-app/app/build/outputs/apk/debug/app-debug.apk dist/razrairdrop-debug.apk
-          if [ -f android-app/app/build/outputs/apk/release/app-release.apk ]; then
-            cp android-app/app/build/outputs/apk/release/app-release.apk dist/razrairdrop-release.apk
-            # the name scripts/build/package_annibale_bundle.sh picks up as APK_PATH
-            cp android-app/app/build/outputs/apk/release/app-release.apk dist/poco-f8-pro-airdrop.apk
+          REL=android-app/app/build/outputs/apk/release/app-release.apk
+          if [ -z "${HYBRID_KEYSTORE:-}" ]; then
+            echo "No hybrid keystore: release APK keeps its Gradle/debug signature."
+            cp "$REL" dist/poco-f8-pro-airdrop.apk
+            exit 0
           fi
-          cd dist && sha256sum *.apk | tee SHA256SUMS.txt
+          J25="${{ steps.jdk25.outputs.path }}"
+          if [ ! -x "$J25/bin/java" ]; then
+            J25="${JAVA_HOME_25_X64:-$JAVA_HOME}"
+          fi
+          export PATH="$J25/bin:$PATH"
+          export APKSIGNER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/37.0.0/apksigner"
+          bash scripts/build/sign_apk_hybrid.sh \
+            "$HYBRID_KEYSTORE" "$REL" dist/poco-f8-pro-airdrop.apk
+
+      - name: Collect artifacts
+        run: |
+          cd dist
+          cp poco-f8-pro-airdrop.apk razrairdrop-release.apk
+          sha256sum *.apk | tee SHA256SUMS.txt
           {
             echo '### Companion APK'
             echo
@@ -137,42 +164,34 @@ jobs:
               printf '| %s | %s B | `%s` |\n' "$f" "$(stat -c%s "$f")" "$(sha256sum "$f" | cut -d' ' -f1)"
             done
             echo
-            echo "_Signed with the CI debug key; the module takes the stock Wi-Fi driver path unchanged._"
+            if [ -n "${HYBRID_KEYSTORE:-}" ]; then
+              echo '_`poco-f8-pro-airdrop.apk` is signed with APK Signature Scheme v3.2:'
+              echo 'ECDSA P-384 + ML-DSA-65 in one block, with a v3.0 block underneath for'
+              echo 'devices older than the first v3.2-capable platform._'
+            else
+              echo '_Signed with the CI debug key; the module takes the stock Wi-Fi driver path unchanged._'
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify APK
         run: |
           BT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0"
+          BT37="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/37.0.0"
           "$BT/aapt2" dump badging dist/razrairdrop-release.apk | head -5
-          "$BT/apksigner" verify --print-certs dist/razrairdrop-release.apk | head -5 | tee /tmp/certs.txt
           {
             echo
-            echo '### Signing certificate'
-            echo
-            echo 'This must stay identical between runs, or an APK cannot be installed over'
-            echo 'the previous build (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`).'
+            echo '### Signatures'
             echo
             echo '```'
-            grep -E 'certificate (DN|SHA-256)' /tmp/certs.txt || echo 'could not read certs'
+            # v3.2 and ML-DSA need JDK 24+ to be read at all (KeyFactory "ML-DSA").
+            J25="${{ steps.jdk25.outputs.path }}"
+            [ -x "$J25/bin/java" ] || J25="${JAVA_HOME_25_X64:-$JAVA_HOME}"
+            "$J25/bin/java" -jar "$BT37/lib/apksigner.jar" verify -v --print-certs \
+              dist/razrairdrop-release.apk 2>&1 \
+              | grep -E '^(Verifies|Verified using|Number of signers)|certificate (DN|SHA-256)' \
+              || echo 'could not verify'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-
-      # Detached ML-DSA-65 signature over each artifact. Android cannot verify
-      # ML-DSA inside an APK, so the post-quantum half of the hybrid is a sibling
-      # file plus the public key; the APK itself stays ECDSA P-384 signed.
-      - name: Sign artifacts (ML-DSA-65, detached)
-        env:
-          PQ_MLDSA65_SECRET_KEY_BASE64: ${{ secrets.PQ_MLDSA65_SECRET_KEY_BASE64 }}
-          PQ_MLDSA65_PUBLIC_KEY_BASE64: ${{ vars.PQ_MLDSA65_PUBLIC_KEY_BASE64 }}
-        run: |
-          if [ -z "${PQ_MLDSA65_SECRET_KEY_BASE64:-}" ]; then
-            echo "No PQ_MLDSA65_SECRET_KEY_BASE64: artifacts stay ECDSA-signed only."
-            exit 0
-          fi
-          cd dist
-          files=$(ls *.apk 2>/dev/null || true)
-          [ -n "$files" ] || { echo "no APK to sign"; exit 0; }
-          bash ../scripts/build/sign_pqc.sh $files
 
       - name: Upload APKs
         uses: actions/upload-artifact@v4

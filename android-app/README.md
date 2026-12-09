@@ -5,34 +5,41 @@ directory at runtime and reads the driver parameters for whichever chip is prese
 
 ## Signing
 
-`.github/workflows/android-app.yml` builds `assembleDebug` and `assembleRelease`, and the release
-APK is signed with **AGP's `debug` signing config** — not a private release key, because this is
-sideloaded and never touches Play.
+`.github/workflows/android-app.yml` builds `assembleDebug` and `assembleRelease`. The **debug**
+APK is shipped as built; the **release** APK is re-signed afterwards with
+**APK Signature Scheme v3.2** — ECDSA P-384 for the classical half plus ML-DSA-65 for the
+post-quantum half, in one signature block, with a v3.0 block underneath so devices older than
+the first v3.2-capable platform still install it.
 
-That means the debug keystore has to survive between runs. If a build signs with a fresh key,
-installing it over the previous APK fails with `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, and the
-module's `customize.sh` has to uninstall the app first, which drops settings and transfer history.
+Gradle cannot do this. AGP only emits v1 / v2 / v3.0, so
+`scripts/build/sign_apk_hybrid.sh` strips whatever Gradle signed and signs again with
+`apksigner` from build-tools 37. The signing step needs JDK 24+ (for ML-DSA); Gradle itself
+stays on JDK 17. Full recipe, keystore layout and verification commands live in
+[`docs/SIGNING.md`](../docs/SIGNING.md).
 
-The key lives at `~/.android/debug.keystore` and is cached under
-`android-debug-keystore-v2-<repo>`. The original cache never worked: it pointed at the single file,
-which AGP only creates *during* the build, so the post-job save reported
-`Path specified in the action for caching does not exist, hence no cache is being saved`.
+Without `ANDROID_KEYSTORE_BASE64` the job still succeeds and the release APK keeps the CI debug
+signature, which means it **will not install over a previous build**
+(`INSTALL_FAILED_UPDATE_INCOMPATIBLE`) and the module's `customize.sh` has to uninstall first,
+dropping settings and transfer history. Configure the keystore secrets and that stops happening,
+because the classical certificate is then stable across runs.
 
-Caching the `~/.android` directory and creating the key up front fixed the *saving* — the cache is
-now written and restored, and `keytool -list` confirms the restored store holds `androiddebugkey`.
-**The signer still rotates anyway** (three consecutive runs produced three different certificates),
-so AGP is not signing from that file. Root cause is not yet identified; the next step is to print
-`gradle signingReport`, which reports the actual store path and certificate per variant.
-
-Until that is fixed, treat every CI APK as a fresh identity: it will not install over a previous
-one. Re-flashing the module works because `customize.sh` uninstalls on
-`INSTALL_FAILED_UPDATE_INCOMPATIBLE`, at the cost of app settings and transfer history. The job
-summary prints the signing certificate of each build so drift is at least visible.
+The debug key itself lives at `~/.android/debug.keystore`, cached under
+`android-debug-keystore-v2-<repo>`. Caching the `~/.android` **directory** and creating the key up
+front fixed the saving half of the old bug (the first cache pointed at a file AGP only creates
+*during* the build, so nothing was ever saved); AGP still mints a fresh key for the debug variant
+regardless of that file, which is another reason not to rely on it.
 
 ## Local build
 
 ```sh
 cd android-app && ./gradlew assembleRelease
+
+# then sign it the release way
+ANDROID_KEYSTORE_PASSWORD=... \
+ANDROID_CLASSICAL_ALIAS=hybrid-classical \
+ANDROID_PQC_ALIAS=hybrid-pqc \
+  ../scripts/build/sign_apk_hybrid.sh \
+    app/build/outputs/apk/release/app-release.apk /tmp/signed.apk
 ```
 
 `scripts/build/package_annibale_bundle.sh` picks up

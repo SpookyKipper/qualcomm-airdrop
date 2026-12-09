@@ -1,101 +1,166 @@
-# Signing: hybrid ECDSA P-384 (APK) + ML-DSA-65 (detached)
+# Signing: APK Signature Scheme v3.2 (ECDSA P-384 + ML-DSA-65 hybrid)
 
-Android cannot verify an ML-DSA signature inside an APK. The APK Signature Scheme (v2/v3/v4)
-carries RSA, ECDSA or DSA in its PKCS#7 block and defines no post-quantum slot, so an ML-DSA-signed
-APK is not installable. The hybrid is therefore split in two:
+Android 17 / build-tools 37 added **APK Signature Scheme v3.2**, the first signature
+scheme that carries a post-quantum key. One APK, one signing block: a classical
+signer and an ML-DSA signer side by side. Current devices verify the classical
+half; a device that understands v3.2 verifies both, so the APK cannot be forged
+by a future quantum computer that can break ECDSA alone.
 
-| Layer | Primitive | Where it lives |
+| Scheme | Block id | Who uses it |
 |---|---|---|
-| Installable package | **ECDSA P-384** | inside the APK, verified by Android |
-| Post-quantum provenance | **ML-DSA-65** (Dilithium5) | `<artifact>.mldsa65.sig`, detached, next to the file |
+| v3.0 | `0xf05368c0` | Android 9 … 12 (API 28–32) |
+| v3.1 | `0x1b93ad61` | Android 13+ when the key was rotated |
+| **v3.2** | **`0x70e1c89f`** | the first v3.2-capable platform (API 37 / Android 17) |
 
-`minSdk 31` means v1/JAR signing is off, which is what makes an EC key usable at all — v1 cannot
-sign with EC.
+The build emits **v3.0 and v3.2 together**: everything from Android 9 up still
+installs through the v3.0 block, and Android 17 additionally checks the hybrid
+block. No v3.1 block is produced, because no key rotation is recorded for the
+classical signer itself.
 
-Both layers are optional. With no secrets the build stays exactly as before: release APK signed with
-the cached debug key.
+`minSdk 31` keeps v1 (JAR) signing off. That matters: v1 cannot sign with an EC
+key at all.
 
-## 1. APK key — ECDSA P-384
+## 1. Requirements
+
+* **build-tools 37.0.0** or newer — the first release whose `apksigner` knows
+  `--hybrid-signer-role` and `--hybrid-min-sdk-version`.
+* **JDK 24 or newer** (25 recommended) for both `keytool` and `apksigner`. An
+  ML-DSA key cannot even be *read* on JDK 21 — `apksigner verify` fails with
+  `ML-DSA KeyFactory not available`. Gradle/AGP stay on JDK 17; CI installs 25
+  only for the signing steps.
+* Gradle/AGP cannot produce a v3.2 block at all. The release APK is therefore
+  built as usual and **re-signed** with `apksigner`, which strips whatever
+  Gradle wrote.
+
+## 2. The keystore: three entries, one file
+
+`scripts/build/sign_apk_hybrid.sh` signs from a **single PKCS#12 keystore** with
+three aliases:
+
+| Alias (default name) | Key | Role |
+|---|---|---|
+| `hybrid-classical` | EC `secp384r1` (or RSA-4096) | the classical signer; also the ordinary v3.0 signer |
+| `hybrid-pqc` | `ML-DSA-65` | the post-quantum signer |
+| `rotation-root` | EC `secp384r1` | throwaway ancestor shared by both rotation lineages |
 
 ```sh
-keytool -genkeypair -v \
-  -keystore release.jks -storetype PKCS12 \
-  -alias airdrop -keyalg EC -groupname secp384r1 \
-  -validity 10000 -storepass 'CHANGE_ME' -keypass 'CHANGE_ME' \
+P='CHANGE_ME'   # PKCS12 keeps the key password equal to the store password
+
+keytool -genkeypair -v -keystore release.p12 -storetype PKCS12 -storepass "$P" \
+  -alias hybrid-classical -keyalg EC -groupname secp384r1 -validity 10000 \
   -dname "CN=POCO F8 Pro AirDrop, O=qualcomm-airdrop, C=HK"
 
-keytool -list -v -keystore release.jks -storepass 'CHANGE_ME' | grep -E "Alias|Signature algorithm|Subject"
-base64 -w0 release.jks > release.jks.b64
+keytool -genkeypair -v -keystore release.p12 -storetype PKCS12 -storepass "$P" \
+  -alias hybrid-pqc -keyalg ML-DSA -groupname ML-DSA-65 -validity 10000 \
+  -dname "CN=POCO F8 Pro AirDrop PQC, O=qualcomm-airdrop, C=HK"
+
+# Never signs an APK; it only makes the two rotation lineages agree.
+keytool -genkeypair -v -keystore release.p12 -storetype PKCS12 -storepass "$P" \
+  -alias rotation-root -keyalg EC -groupname secp384r1 -validity 10000 \
+  -dname "CN=POCO F8 Pro AirDrop rotation root, O=qualcomm-airdrop, C=HK"
+
+keytool -list -v -keystore release.p12 -storepass "$P" | grep -E 'Alias|Signature algorithm|Subject Public Key'
+base64 -w0 release.p12 > release.p12.b64
 ```
 
-`Signature algorithm` must read `SHA384withECDSA`. If `apksigner` ever rejects the key, it says so at
-build time and the job fails — it will not silently fall back to debug.
+`Signature algorithm` must read `SHA384withECDSA` for `hybrid-classical` and
+`ML-DSA-65` for `hybrid-pqc`.
 
-## 2. Post-quantum key — ML-DSA-65
+`ML-DSA-87` works the same way and is the safer choice if you can afford the
+larger signature. `ML-DSA-44` does sign and verify with build-tools 37, but it is
+the lowest security level and buys nothing here.
 
-```sh
-python3 -m pip install dilithium-py
-python3 - <<'PY'
-import base64
-from dilithium_py.ml_dsa import ML_DSA_65
-pk, sk = ML_DSA_65.keygen()
-open("mldsa65-sk.b64","w").write(base64.b64encode(sk).decode())
-open("mldsa65-pk.b64","w").write(base64.b64encode(pk).decode())
-print("sk bytes", len(sk), "pk bytes", len(pk))
-PY
+## 3. Why a third alias (rotation lineages)
+
+`apksigner` refuses to write a v3.2 block unless **both** hybrid signers carry
+`--signer-lineage`, and it then rejects the pair unless the two lineages share
+their whole history except the last certificate
+(`SigningCertificateLineage.containsSameHistory` compares every entry but the
+leaf). Since the two leaves are necessarily different keys, the only structure
+that satisfies this is a shared ancestor:
+
+```
+rotation-root ──► hybrid-classical     (lineage for the classical signer)
+rotation-root ──► hybrid-pqc           (lineage for the PQC signer)
 ```
 
-Keep `mldsa65-sk.b64` offline. `mldsa65-pk.b64` is public and is published with every build.
+Both histories are `[rotation-root]` plus a different leaf, so they match, and
+each chain is a genuine signed rotation. The root key never signs an APK; losing
+it does not affect installs, only the ability to regenerate the lineages.
 
-## 3. Repository configuration
+`scripts/build/sign_apk_hybrid.sh` derives both lineages from the keystore on
+every run with `apksigner rotate`, so they never have to be stored or backed up.
+Two lineages rooted at *different* ancestors fail with:
 
-Secrets (Settings → Secrets and variables → Actions → **Secrets**):
+```
+IllegalStateException: The signers in the hybrid signer config do not have the same signing history
+```
+
+## 4. Repository configuration
+
+**Secrets** (Settings → Secrets and variables → Actions → *Secrets*):
 
 | Name | Value |
 |---|---|
-| `ANDROID_KEYSTORE_BASE64` | contents of `release.jks.b64` |
-| `ANDROID_KEYSTORE_PASSWORD` | store password |
-| `ANDROID_KEY_ALIAS` | `airdrop` (or your alias) |
-| `ANDROID_KEY_PASSWORD` | key password |
-| `PQ_MLDSA65_SECRET_KEY_BASE64` | contents of `mldsa65-sk.b64` |
+| `ANDROID_KEYSTORE_BASE64` | contents of `release.p12.b64` |
+| `ANDROID_KEYSTORE_PASSWORD` | the PKCS#12 store password (also the key password) |
+| `ANDROID_CLASSICAL_ALIAS` | `hybrid-classical` |
+| `ANDROID_PQC_ALIAS` | `hybrid-pqc` |
+| `ANDROID_ROOT_ALIAS` | `rotation-root` (optional; this is the default) |
 
-Variables (**Variables** tab, not secrets — it is public):
+Nothing else is required. With `ANDROID_KEYSTORE_BASE64` unset the job still
+builds, and the release APK simply keeps the CI debug signature.
 
-| Name | Value |
-|---|---|
-| `PQ_MLDSA65_PUBLIC_KEY_BASE64` | contents of `mldsa65-pk.b64` |
+Because a real key replaces the per-run debug key, CI builds finally have a
+**stable signer**: a new APK installs over the previous one instead of failing
+with `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, so app settings and transfer history
+survive upgrades.
 
-The public key doubles as an integrity check: `scripts/build/sign_pqc.sh` derives the public key from
-the secret and **fails the build** if it does not match the variable, so a wrong or rotated secret
-cannot ship silently.
+## 5. What the build produces
 
-## 4. What the build produces
+* `dist/poco-f8-pro-airdrop.apk` — v3.0 + v3.2 hybrid signed; the copy that
+  `scripts/build/package_annibale_bundle.sh` embeds in the module zip
+* `dist/razrairdrop-release.apk` — byte-identical copy for humans
+* `dist/razrairdrop-debug.apk` — untouched `assembleDebug` output
+* `dist/SHA256SUMS.txt`
 
-- `dist/poco-f8-pro-airdrop.apk` — ECDSA P-384 signed, installable
-- `dist/poco-f8-pro-airdrop.apk.mldsa65.sig` — detached ML-DSA-65, base64 (3 309 B)
-- `work/out/<bundle>.zip.mldsa65.sig` — same for the flashable module
-- `mldsa65-public-key.txt` — in each artifact set
+The flashable module zip is a plain zip and carries no APK signature scheme;
+`package_annibale_bundle.sh` publishes `SHA256SUMS` for it instead.
 
-## 5. Verifying a download
-
-```sh
-python3 -m pip install dilithium-py
-python3 - <<'PY'
-import base64, sys
-from dilithium_py.ml_dsa import ML_DSA_65
-apk, sig, pk = sys.argv[1], sys.argv[2], sys.argv[3]
-ok = ML_DSA_65.verify(
-    base64.b64decode(open(pk).read()),
-    open(apk, "rb").read(),
-    base64.b64decode(open(sig).read()),
-)
-print("ML-DSA-65 signature valid:", ok)
-sys.exit(0 if ok else 1)
-PY
-```
-
-And the classical half, independently:
+## 6. Verifying a download
 
 ```sh
-apksigner verify --print-certs poco-f8-pro-airdrop.apk
+"$ANDROID_HOME/build-tools/37.0.0/apksigner" verify -v --print-certs \
+  poco-f8-pro-airdrop.apk
 ```
+
+Expected, with JDK 24+ on `PATH`:
+
+```
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): false
+Verified using v3 scheme (APK Signature Scheme v3): true
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v3.2 scheme (APK Signature Scheme v3.2): true
+Number of signers: 1
+V3.2 Hybrid Classical Signer: … certificate DN: CN=POCO F8 Pro AirDrop, …
+V3.2 Hybrid PQC Signer: … certificate DN: CN=POCO F8 Pro AirDrop PQC, …
+```
+
+`Number of signers: 1` is correct: the v3.0 block has one signer and the v3.2
+block is one signature *block* containing the hybrid pair.
+
+## 7. Known wrinkles
+
+* **Dev-release encoding.** `--hybrid-min-sdk-version 37` is normalised to
+  `minSdkVersion=36 (dev release=true)`. That is the documented AOSP convention
+  while API 37 is still reported as 36 by pre-final platform builds: the signer
+  attribute `SIGNER_TARGETS_DEV_RELEASE_ATTR_ID` marks it. Passing anything
+  below 37 is rejected outright:
+  `The provided minSdkVersion, 36, is less than the first SDK version with v3.2 support, 37`.
+* **Devices below 37 never look at the hybrid block** — they verify v3.0, so the
+  extra ML-DSA signature costs them nothing but APK size.
+* **The lineage is rewritten on every run** because EC signatures are randomised,
+  so the APK is not byte-reproducible. The *signing certificates* are stable,
+  which is what matters for upgrades.

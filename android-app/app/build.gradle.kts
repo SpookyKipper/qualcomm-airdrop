@@ -6,9 +6,13 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// Optional release signing: CI writes android-app/keystore.properties from repository
-// secrets. Without it, release falls back to the debug key, which is fine for sideloading
-// but changes signer per runner unless that key is cached.
+// Optional local release signing: if android-app/keystore.properties exists, release is
+// signed with that key instead of the debug key.
+//
+// CI does NOT use this path. The shipped release APK is post-quantum hybrid (APK Signature
+// Scheme v3.2: ECDSA P-384 + ML-DSA-65), which AGP cannot emit at all, so the workflow
+// re-signs the Gradle output with apksigner - see scripts/build/sign_apk_hybrid.sh and
+// docs/SIGNING.md. Anything set here is discarded by that re-sign.
 val keystorePropsFile = rootProject.file("keystore.properties")
 val keystoreProps = Properties().apply {
     if (keystorePropsFile.exists()) keystorePropsFile.inputStream().use { load(it) }
