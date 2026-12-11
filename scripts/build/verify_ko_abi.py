@@ -128,6 +128,7 @@ def main() -> int:
     ap.add_argument("--stock-json", type=Path, required=True)
     ap.add_argument("--symvers", type=Path, required=True)
     ap.add_argument("--expected-vermagic", default="")
+    ap.add_argument("--expected-name", default="", help="Defaults to the stock module's own name")
     ap.add_argument("--ignore-missing-stock", default="", help="Comma-separated OEM-only stock symbols to ignore")
     ap.add_argument("--out", type=Path)
     args = ap.parse_args()
@@ -137,9 +138,13 @@ def main() -> int:
     symvers = load_symvers(args.symvers)
 
     stock_vermagic = ""
+    stock_name = ""
     for e in stock["modinfo"]:
         if e.startswith("vermagic="):
             stock_vermagic = e.split("=", 1)[1]
+        elif e.startswith("name="):
+            stock_name = e.split("=", 1)[1]
+    expected_name = args.expected_name or stock_name or "qca_cld3_peach_v2"
     expected_vermagic = args.expected_vermagic or stock_vermagic
     stock_suffix = stock_vermagic.split(" ", 1)[1] if " " in stock_vermagic else stock_vermagic
     built_suffix = built["vermagic"].split(" ", 1)[1] if " " in built["vermagic"] else built["vermagic"]
@@ -172,7 +177,7 @@ def main() -> int:
     checks = {
         "vermagic_match": built["vermagic"] == expected_vermagic,
         "vermagic_flags_match": built_suffix == stock_suffix,
-        "name_match": built["name"] == "qca_cld3_peach_v2",
+        "name_match": built["name"] == expected_name,
         "this_module_size_match": built["this_module_size"] == exp_tm_size,
         "this_module_name_offset_match": built["this_module_name_offset"] == exp_tm_off,
         "zero_unknown_symbols": len(unknown_syms) == 0,
@@ -193,6 +198,7 @@ def main() -> int:
         "expected": {
             "vermagic": expected_vermagic,
             "stock_vermagic": stock_vermagic,
+            "name": expected_name,
             "this_module_size": exp_tm_size,
             "this_module_name_offset": exp_tm_off,
             "symbol_sizes": {

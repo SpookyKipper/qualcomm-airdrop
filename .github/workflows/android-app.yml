@@ -1,0 +1,212 @@
+name: Android app
+
+# Builds the shared companion APK (com.spookysrv.annibale_airdrop) for both device ports.
+# The kernel module is not built here: it needs clang r510928 plus the Xiaomi trees
+# and is documented in scripts/build/build_annibale_ko.sh / docs/PORT-ANNIBALE.md.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'android-app/**'
+      - 'scripts/build/sign_apk_hybrid.sh'
+      - '.github/workflows/android-app.yml'
+  pull_request:
+    paths:
+      - 'android-app/**'
+      - 'scripts/build/sign_apk_hybrid.sh'
+      - '.github/workflows/android-app.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: assembleDebug + assembleRelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # JDK 25 is only for the signing step: keytool needs it to hold an ML-DSA
+      # key and apksigner needs it to sign and verify one. Gradle/AGP stay on 17
+      # (the next step), which is what they support.
+      - name: Set up JDK 25 (ML-DSA for APK Signature Scheme v3.2)
+        id: jdk25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # The runner image ships the SDK; android-actions/setup-android v3 fails on it
+      # because it still asks sdkmanager for the long-removed "tools" package.
+      # build-tools 35 is what AGP compiles with; 37 is the first release whose
+      # apksigner understands --hybrid-signer-role (APK Signature Scheme v3.2).
+      - name: Install platform 35, build-tools 35 and 37
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          SDKMANAGER="$(ls "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -n1)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "no sdkmanager under $SDK" >&2
+            exit 1
+          fi
+          printf 'y\n' | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0" \
+            "build-tools;37.0.0" "platform-tools"
+          ls "$SDK/platforms" "$SDK/build-tools"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      # The debug keystore is still needed: `assembleRelease` always signs something, and
+      # without the hybrid keystore secrets it is what ships. Caching the single file never
+      # worked - AGP only creates it during the build, so the post-job save found nothing and
+      # every run minted a fresh key. Cache the directory and create the key up front so the
+      # first run has something to save.
+      - name: Restore debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android
+          key: android-debug-keystore-v2-${{ github.repository }}
+
+      - name: Ensure debug keystore
+        run: |
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            mkdir -p "$HOME/.android"
+            keytool -genkeypair -v \
+              -keystore "$HOME/.android/debug.keystore" \
+              -storepass android -keypass android \
+              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "C=US, O=Android, CN=Android Debug"
+          fi
+          keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android | tail -n 3
+
+      # v3.2 hybrid signing needs two keys in ONE keystore:
+      #   <classical alias>  ECDSA P-384 (or RSA) - what Android < 17 verifies
+      #   <pqc alias>        ML-DSA-65 - the post-quantum half
+      # and a third key both rotation lineages can be rooted at. If that one is
+      # absent (no <root alias> entry) scripts/build/sign_apk_hybrid.sh mints a
+      # throwaway ancestor in $RUNNER_TEMP instead, so two aliases are enough.
+      # Secrets: ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD /
+      #          ANDROID_CLASSICAL_ALIAS / ANDROID_PQC_ALIAS /
+      #          ANDROID_ROOT_ALIAS (optional, defaults to rotation-root)
+      # Without them the release APK keeps its debug signature, as before.
+      - name: Prepare hybrid signing keystore
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KS_B64" ]; then
+            echo "No ANDROID_KEYSTORE_BASE64: release APK will stay debug-signed."
+            exit 0
+          fi
+          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.p12"
+          echo "HYBRID_KEYSTORE=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
+
+      - name: Build
+        working-directory: android-app
+        run: |
+          gradle --no-daemon --stacktrace \
+            -Porg.gradle.jvmargs=-Xmx3g \
+            assembleDebug assembleRelease
+
+      # AGP can only emit v1 / v2 / v3.0 signatures, so the release APK is built
+      # normally and then re-signed with apksigner from build-tools 37, which
+      # strips Gradle's signature and writes a v3.2 hybrid block on top.
+      - name: Sign release APK (APK Signature Scheme v3.2 hybrid)
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          # only needed for a legacy JKS whose key password differs from the store one;
+          # PKCS12 keeps them equal, so this stays empty there
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_CLASSICAL_ALIAS: ${{ secrets.ANDROID_CLASSICAL_ALIAS }}
+          ANDROID_PQC_ALIAS: ${{ secrets.ANDROID_PQC_ALIAS }}
+          ANDROID_ROOT_ALIAS: ${{ secrets.ANDROID_ROOT_ALIAS }}
+        run: |
+          mkdir -p dist
+          cp android-app/app/build/outputs/apk/debug/app-debug.apk dist/razrairdrop-debug.apk
+          REL=android-app/app/build/outputs/apk/release/app-release.apk
+          if [ -z "${HYBRID_KEYSTORE:-}" ]; then
+            echo "No hybrid keystore: release APK keeps its Gradle/debug signature."
+            cp "$REL" dist/poco-f8-pro-airdrop.apk
+            exit 0
+          fi
+          J25="${{ steps.jdk25.outputs.path }}"
+          if [ ! -x "$J25/bin/java" ]; then
+            J25="${JAVA_HOME_25_X64:-$JAVA_HOME}"
+          fi
+          export PATH="$J25/bin:$PATH"
+          export APKSIGNER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/37.0.0/apksigner"
+          bash scripts/build/sign_apk_hybrid.sh \
+            "$HYBRID_KEYSTORE" "$REL" dist/poco-f8-pro-airdrop.apk
+
+      - name: Collect artifacts
+        run: |
+          cd dist
+          cp poco-f8-pro-airdrop.apk razrairdrop-release.apk
+          sha256sum *.apk | tee SHA256SUMS.txt
+          {
+            echo '### Companion APK'
+            echo
+            echo '| file | size | sha256 |'
+            echo '|---|---|---|'
+            for f in *.apk; do
+              printf '| %s | %s B | `%s` |\n' "$f" "$(stat -c%s "$f")" "$(sha256sum "$f" | cut -d' ' -f1)"
+            done
+            echo
+            if [ -n "${HYBRID_KEYSTORE:-}" ]; then
+              echo '_`poco-f8-pro-airdrop.apk` is signed with APK Signature Scheme v3.2:'
+              echo 'ECDSA P-384 + ML-DSA-65 in one block, with a v3.0 block underneath for'
+              echo 'devices older than the first v3.2-capable platform._'
+            else
+              echo '_Signed with the CI debug key; the module takes the stock Wi-Fi driver path unchanged._'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify APK
+        run: |
+          BT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/35.0.0"
+          BT37="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/37.0.0"
+          "$BT/aapt2" dump badging dist/razrairdrop-release.apk | head -5
+          # v3.2 and ML-DSA need JDK 24+ to be read at all (KeyFactory "ML-DSA"),
+          # so the verification runs on 25 while Gradle stays on 17.
+          J25="${{ steps.jdk25.outputs.path }}"
+          [ -x "$J25/bin/java" ] || J25="${JAVA_HOME_25_X64:-$JAVA_HOME}"
+          VERIFY="$("$J25/bin/java" -jar "$BT37/lib/apksigner.jar" verify -v --print-certs \
+            dist/razrairdrop-release.apk 2>&1)" || {
+            printf '%s\n' "$VERIFY"
+            echo "apksigner verify failed" >&2
+            exit 1
+          }
+          printf '%s\n' "$VERIFY" | grep -E '^(Verifies|Verified using|Number of signers)'
+          {
+            echo
+            echo '### Signatures'
+            echo
+            echo '```'
+            printf '%s\n' "$VERIFY" \
+              | grep -E '^(Verifies|Verified using|Number of signers)|certificate (DN|SHA-256)'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: airdrop-apk
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30

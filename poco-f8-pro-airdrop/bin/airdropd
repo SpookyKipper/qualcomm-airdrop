@@ -1,0 +1,719 @@
+#!/system/bin/sh
+# Supervisor & event daemon for POCO F8 Pro (annibale) Native AirDrop.
+# Started on demand by airdropctl (root only); there is no boot service on this device.
+#
+# Responsibilities:
+#  1. Keeps $RUN_DIR/state.json fresh and pushes it to the companion app when it changes.
+#  2. Follows owly's machine-readable status files (written by the patched owly):
+#       rx_status.tsv  token stage bytes total sender file detail   (receiving)
+#       tx_status.tsv  token stage bytes total peer   file detail   (sending)
+#     and turns them into app broadcasts: incoming request, live progress, done/failed.
+#     This replaces all the old receive.log / filesystem guessing, so "Received" is only
+#     ever shown when owly has actually finished writing the files.
+#  3. Gives received files to the companion app in MediaStore (so it can show
+#     thumbnails and open them from its History screen without storage permissions).
+#  4. Enforces an idle discoverable auto-off timer (default 10 min).
+
+set -u
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+CTL="${CTL:-$SCRIPT_DIR/airdropctl}"
+RUN_DIR="${RUN_DIR:-/data/local/tmp/awdl}"
+CFG_DIR="${CFG_DIR:-/data/adb/poco-f8-pro-airdrop}"
+PID_FILE="$RUN_DIR/airdropd.pid"
+STATE_FILE="$RUN_DIR/state.json"
+PENDING_FILE="$RUN_DIR/pending.txt"
+RX_LOG="$RUN_DIR/receive.log"
+RX_PID_FILE="$RUN_DIR/receive.pid"
+RX_STATUS="$RUN_DIR/rx_status.tsv"
+TX_STATUS="$RUN_DIR/tx_status.tsv"
+PEERS_FILE="${PEERS_FILE:-$RUN_DIR/peers.txt}"
+PEER_NAMES_FILE="$RUN_DIR/peer_names.tsv"
+DISCOVERABLE_TIMEOUT_SECS="${DISCOVERABLE_TIMEOUT_SECS:-600}"
+APP="com.spookysrv.annibale_airdrop"
+RCV="$APP/.AirDropBroadcastReceiver"
+TAB="$(printf '\t')"
+
+mkdir -p "$RUN_DIR"
+chmod 0700 "$RUN_DIR" 2>/dev/null || true
+rm -rf "$RUN_DIR/ipc" "$RUN_DIR/cmd.req" "$RUN_DIR/cmd.resp" 2>/dev/null || true
+
+# ── Single instance (safe against PID reuse after a reboot) ──────────────────
+if [ -f "$PID_FILE" ]; then
+  old_pid="$(tr -cd '0-9' < "$PID_FILE" 2>/dev/null)"
+  if [ -n "$old_pid" ] && [ "$old_pid" != "$$" ] && [ -r "/proc/$old_pid/cmdline" ] &&
+     tr '\0' ' ' < "/proc/$old_pid/cmdline" 2>/dev/null | grep -q 'airdropd'; then
+    exit 0
+  fi
+fi
+echo "$$" > "$PID_FILE"
+trap 'rm -f "$PID_FILE"; exit 0' TERM INT
+trap 'rm -f "$PID_FILE"' EXIT
+
+log() { echo "$(date '+%Y-%m-%d %H:%M:%S') [airdropd] $*"; }
+
+NOW_SECS=0
+update_now_secs() {
+  NOW_SECS=""
+  if [ -r /proc/uptime ]; then
+    IFS='. ' read -r NOW_SECS _ < /proc/uptime 2>/dev/null || true
+  fi
+  case "$NOW_SECS" in ''|*[!0-9]*) NOW_SECS=0 ;; esac
+}
+
+file_byte_size() {
+  if [ -f "$1" ]; then
+    sz="$(wc -c < "$1" 2>/dev/null | tr -cd '0-9')"
+    printf '%s' "${sz:-0}"
+  else
+    printf '0'
+  fi
+}
+
+num() { case "${1:-}" in ''|*[!0-9]*) printf '0' ;; *) printf '%s' "$1" ;; esac; }
+
+human_bytes() {
+  _b="$(num "$1")"
+  if [ "$_b" -ge 1073741824 ]; then
+    printf '%d.%d GB' $((_b / 1073741824)) $(((_b % 1073741824) * 10 / 1073741824))
+  elif [ "$_b" -ge 1048576 ]; then
+    printf '%d.%d MB' $((_b / 1048576)) $(((_b % 1048576) * 10 / 1048576))
+  elif [ "$_b" -ge 1024 ]; then
+    printf '%d KB' $((_b / 1024))
+  else
+    printf '%d B' "$_b"
+  fi
+}
+
+pct_of() {
+  _d="$(num "$1")"; _t="$(num "$2")"
+  if [ "$_t" -gt 0 ]; then
+    _p=$((_d * 100 / _t))
+    [ "$_p" -gt 100 ] && _p=100
+    printf '%s' "$_p"
+  else
+    printf '%s' "-1"
+  fi
+}
+
+bcast() {
+  am broadcast -n "$RCV" -f 0x01000020 "$@" </dev/null >/dev/null 2>&1 || true
+}
+
+broadcast_state_changed() {
+  bcast -a "$APP.ACTION_STATE_CHANGED" --es state "$(cat "$STATE_FILE" 2>/dev/null)"
+}
+
+last_state_json=""
+push_state_if_changed() {
+  _cur="$(cat "$STATE_FILE" 2>/dev/null)"
+  if [ -n "$_cur" ] && [ "$_cur" != "$last_state_json" ]; then
+    last_state_json="$_cur"
+    broadcast_state_changed
+  fi
+}
+
+refresh_state() {
+  "$CTL" status >/dev/null 2>&1 || true
+  push_state_if_changed
+}
+
+receive_mode() {
+  ( . "$CFG_DIR/config.env" 2>/dev/null; printf '%s' "${RECEIVE_MODE:-off}" )
+}
+
+resolve_download_dir() {
+  ( . "$CFG_DIR/config.env" 2>/dev/null; printf '%s' "${DOWNLOAD_DIR:-/sdcard/Download/AirDrop}" )
+}
+
+# ── Peer names (MAC -> human name cache used by the peer list) ────────────────
+record_peer_name() {
+  sender_name="$1"
+  [ -z "$sender_name" ] && return 0
+  [ "$sender_name" = "Unknown" ] && return 0
+  peer_mac=""
+  if [ -f "$PEERS_FILE" ]; then
+    peer_count="$(grep -c '[0-9a-fA-F]' "$PEERS_FILE" 2>/dev/null | tr -cd '0-9')"
+    if [ "${peer_count:-0}" = "1" ]; then
+      peer_mac="$(grep -m1 '[0-9a-fA-F]' "$PEERS_FILE" 2>/dev/null | tr -d ' \r\t')"
+    fi
+  fi
+  [ -z "$peer_mac" ] && return 0
+  touch "$PEER_NAMES_FILE" 2>/dev/null || true
+  tmp_pn="$PEER_NAMES_FILE.tmp.$$"
+  grep -v "^${peer_mac}${TAB}" "$PEER_NAMES_FILE" 2>/dev/null > "$tmp_pn" || true
+  printf '%s\t%s\n' "$peer_mac" "$sender_name" >> "$tmp_pn"
+  mv -f "$tmp_pn" "$PEER_NAMES_FILE"
+  chmod 0644 "$PEER_NAMES_FILE" 2>/dev/null || true
+}
+
+# ── Received files: paths owly printed for the latest offer ───────────────────
+received_paths() {
+  [ -f "$RX_LOG" ] || return 0
+  _ln="$(grep -n 'wants to send:' "$RX_LOG" 2>/dev/null | tail -n 1 | cut -d: -f1)"
+  [ -n "$_ln" ] || _ln=1
+  tail -n "+$_ln" "$RX_LOG" 2>/dev/null | sed 's/^accept? \[y\/N\] *//' | while IFS= read -r _l; do
+    case "$_l" in
+      /*) [ -e "$_l" ] && printf '%s\n' "$_l" ;;
+    esac
+  done
+}
+
+# Index received files in MediaStore and make the companion app their owner, so it
+# can show thumbnails / open them without broad storage permissions. Runs in background.
+index_and_own() {
+  _list="$1"
+  [ -f "$_list" ] || return 0
+  _files_list="${_list}.files"
+  : > "$_files_list"
+  while IFS= read -r _p; do
+    [ -n "$_p" ] || continue
+    if [ -d "$_p" ]; then
+      find "$_p" -type f ! -name '._*' 2>/dev/null >> "$_files_list"
+    elif [ -e "$_p" ]; then
+      printf '%s\n' "$_p" >> "$_files_list"
+    fi
+  done < "$_list"
+  rm -f "$_list"
+  while IFS= read -r _f; do
+    [ -e "$_f" ] || continue
+    _uri="$(printf '%s' "$_f" | sed 's/%/%25/g; s/ /%20/g; s/#/%23/g; s/?/%3F/g')"
+    am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file://$_uri" </dev/null >/dev/null 2>&1 || true
+  done < "$_files_list"
+  _try=0
+  while [ "$_try" -lt 8 ]; do
+    sleep 1
+    _left=0
+    while IFS= read -r _f; do
+      [ -e "$_f" ] || continue
+      _data="$(printf '%s' "$_f" | sed 's#^/sdcard/#/storage/emulated/0/#; s#^/data/media/0/#/storage/emulated/0/#')"
+      _q="$(printf '%s' "$_data" | sed "s/'/''/g")"
+      content update --uri content://media/external/file \
+        --bind "owner_package_name:s:$APP" --where "_data='$_q'" </dev/null >/dev/null 2>&1 || true
+      if ! content query --uri content://media/external/file --projection owner_package_name \
+           --where "_data='$_q'" </dev/null 2>/dev/null | grep -q "owner_package_name=$APP"; then
+        _left=$((_left + 1))
+      fi
+    done < "$_files_list"
+    [ "$_left" -eq 0 ] && break
+    _try=$((_try + 1))
+  done
+  rm -f "$_files_list"
+}
+
+# ── Receive status (rx_status.tsv) ────────────────────────────────────────────
+last_rx_line=""
+rx_active=0
+rx_id=""
+rx_sender=""
+rx_file=""
+rx_total=0
+rx_last_pct=-2
+rx_last_bcast=0
+
+bcast_rx() {
+  # stage progress detail bytes total [extra am args...]
+  _st="$1"; _p="$2"; _d="$3"; _b="$(num "$4")"; _t="$(num "$5")"
+  shift 5
+  bcast -a "$APP.ACTION_TRANSFER_PROGRESS" \
+    --es stage "$_st" --es sender "$rx_sender" --es file "$rx_file" \
+    --ei progress "$_p" --es detail "$_d" --el bytes "$_b" --el total "$_t" \
+    --es mode "$(receive_mode)" --es token "$rx_id" "$@"
+}
+
+rx_begin() {
+  if [ "$rx_active" != "1" ]; then
+    rx_active=1
+    rx_id="$1"
+    rx_last_pct=-2
+    rx_last_done=-1
+    rx_last_bcast=0
+    touch "$RUN_DIR/.rx_mark"
+  fi
+  rx_sender="$2"
+  rx_file="$3"
+}
+
+check_rx_status() {
+  [ -f "$RX_STATUS" ] || return 0
+  _line=""
+  IFS= read -r _line < "$RX_STATUS" 2>/dev/null || true
+  [ -n "$_line" ] || return 0
+  [ "$_line" = "$last_rx_line" ] && return 0
+  last_rx_line="$_line"
+
+  _tok="$(printf '%s' "$_line" | cut -f1)"
+  _stage="$(printf '%s' "$_line" | cut -f2)"
+  _done="$(num "$(printf '%s' "$_line" | cut -f3)")"
+  _total="$(num "$(printf '%s' "$_line" | cut -f4)")"
+  _peer="$(printf '%s' "$_line" | cut -f5)"
+  _file="$(printf '%s' "$_line" | cut -f6)"
+  _detail="$(printf '%s' "$_line" | cut -f7-)"
+  update_now_secs
+
+  case "$_stage" in
+    asking)
+      rx_active=0
+      rx_begin "$_tok" "$_peer" "$_file"
+      rx_total="$_total"
+      printf '%s\n' "$_detail" > "$PENDING_FILE"
+      chmod 0600 "$PENDING_FILE" 2>/dev/null || true
+      record_peer_name "$_peer"
+      log "incoming request from '$_peer': $_detail"
+      bcast -a "$APP.ACTION_INCOMING_REQUEST" --es summary "$_detail" \
+        --es sender "$_peer" --es file "$_file" --el total "$_total" --es token "$rx_id"
+      refresh_state
+      ;;
+    preparing)
+      rm -f "$PENDING_FILE"
+      rx_begin "$_tok" "$_peer" "$_file"
+      rx_total="$_total"
+      log "receive preparing from '$_peer' ($_file)"
+      bcast_rx transfer -1 "" 0 "$_total"
+      refresh_state
+      ;;
+    receiving)
+      rm -f "$PENDING_FILE"
+      rx_begin "$_tok" "$_peer" "$_file"
+      [ "$_total" -gt 0 ] && rx_total="$_total"
+      _pct="$(pct_of "$_done" "$rx_total")"
+      if [ "$_pct" != "$rx_last_pct" ] || [ "$rx_total" -eq 0 -a "$_done" != "$rx_last_done" ] || [ $((NOW_SECS - rx_last_bcast)) -ge 1 ]; then
+        rx_last_pct="$_pct"
+        rx_last_done="$_done"
+        rx_last_bcast="$NOW_SECS"
+        if [ "$rx_total" -gt 0 ]; then
+          _lbl="$(human_bytes "$_done") / $(human_bytes "$rx_total")"
+        else
+          _lbl="$(human_bytes "$_done")"
+        fi
+        bcast_rx transfer "$_pct" "$_lbl" "$_done" "$rx_total"
+      fi
+      ;;
+    done)
+      rm -f "$PENDING_FILE"
+      [ "$rx_active" = "1" ] || rx_begin "$_tok" "$_peer" "$_file"
+      _list="$RUN_DIR/.own.$$.$NOW_SECS"
+      received_paths > "$_list"
+      if [ ! -s "$_list" ] && [ -f "$RUN_DIR/.rx_mark" ]; then
+        find "$(resolve_download_dir)" -maxdepth 2 -type f -newer "$RUN_DIR/.rx_mark" ! -name '.owly-staging-*' 2>/dev/null > "$_list"
+      fi
+      _paths="$(cat "$_list" 2>/dev/null)"
+      _bytes=0
+      while IFS= read -r _f; do
+        [ -n "$_f" ] || continue
+        if [ -d "$_f" ]; then
+          for _cf in $(find "$_f" -type f 2>/dev/null); do
+            _s="$(num "$(stat -c %s "$_cf" 2>/dev/null)")"
+            _bytes=$((_bytes + _s))
+          done
+        else
+          _s="$(num "$(stat -c %s "$_f" 2>/dev/null)")"
+          _bytes=$((_bytes + _s))
+        fi
+      done < "$_list"
+      log "receive done from '$rx_sender': $(printf '%s' "$_paths" | tr '\n' ' ')"
+      ( index_and_own "$_list" ) </dev/null >/dev/null 2>&1 &
+      bcast_rx done 100 "" "$_bytes" "$_bytes" --es paths "$_paths"
+      rx_active=0
+      refresh_state
+      ;;
+    failed)
+      rm -f "$PENDING_FILE"
+      log "receive failed: $_detail"
+      [ "$rx_active" = "1" ] || rx_begin "$_tok" "$_peer" "$_file"
+      bcast_rx failed -1 "$_detail" 0 0
+      rx_active=0
+      refresh_state
+      ;;
+    withdrawn|declined|cancelled)
+      rm -f "$PENDING_FILE"
+      log "receive $_stage"
+      [ "$rx_active" = "1" ] || rx_begin "$_tok" "$_peer" "$_file"
+      bcast_rx "$_stage" -1 "" 0 0
+      rx_active=0
+      refresh_state
+      ;;
+    idle)
+      if [ "$rx_active" = "1" ]; then
+        bcast_rx hide -1 "" 0 0
+        rx_active=0
+      fi
+      if [ -f "$PENDING_FILE" ]; then
+        rm -f "$PENDING_FILE"
+        refresh_state
+      fi
+      ;;
+  esac
+}
+
+# ── Offer detection from receive.log ─────────────────────────────────────────
+# The shipped owly is built with patches 0003-0006, 0009 and 0010 - NOT 0007 -
+# so it never writes rx_status.tsv and the block above is inert. An incoming Ask
+# therefore never reached the app or the HyperOS island: no card, no Accept.
+#
+# owly does print the offer to receive.log though, in exactly this shape:
+#
+#   "Kipper iPad" ("iPad") wants to send:
+#     "IMG_1807.PNG" public.png 356333 bytes
+#   accept? [y/N]
+#
+# so we follow the log instead: the newest offer line becomes the pending
+# request (which is what 'airdropctl accept' answers on the receive FIFO), and
+# completion is the first file that lands in the download directory afterwards.
+# This is inference, not the real status channel, so it is deliberately
+# conservative: no 'done' until the file list has been unchanged for a tick and
+# owly has stopped writing to .owly-staging-*.
+OFFER_LIST_FILE="$RUN_DIR/offer_files.txt"
+rxlog_offer_ln=0
+rxlog_offer_epoch=0
+rxlog_active=0
+rxlog_signature=""
+rxlog_stable_at=0
+rxlog_log_size=0
+# Progress: owly writes straight into .owly-staging-<rand>/ inside the download
+# dir and renames out of it when a file is complete, so the bytes on disk are a
+# real running count. The offer block carries each file's announced size, which
+# is what the percentage is taken against.
+rxlog_total=0
+rxlog_last_pct=-2
+rxlog_last_bcast=0
+rxlog_last_done=-1
+
+rxlog_reset() {
+  rxlog_active=0
+  rxlog_signature=""
+  rxlog_stable_at=0
+  rxlog_total=0
+  rxlog_last_pct=-2
+  rxlog_last_done=-1
+}
+
+# File names offered by the block that starts at line $1, one per line.
+rxlog_offer_files() {
+  _start="$(num "$1")"
+  [ "$_start" -gt 0 ] || return 0
+  sed -n "$((_start + 1)),$((_start + 20))p" "$RX_LOG" 2>/dev/null \
+    | sed -n 's/^[[:space:]]*"\([^"]*\)".*/\1/p'
+}
+
+rxlog_announce() {
+  _header="$(sed -n "${rxlog_offer_ln}p" "$RX_LOG" 2>/dev/null | sed 's/[[:space:]]*$//')"
+  # "Name" ("Model") wants to send:  ->  sender + optional device model
+  _sender="$(printf '%s' "$_header" | sed -n 's/^"\([^"]*\)".*/\1/p')"
+  [ -n "$_sender" ] || _sender="Unknown"
+  _model="$(printf '%s' "$_header" | sed -n 's/^"[^"]*"[[:space:]]*("\([^"]*\)").*/\1/p')"
+
+  rxlog_offer_files "$rxlog_offer_ln" > "$OFFER_LIST_FILE" 2>/dev/null || true
+  # Announced sizes: owly prints  "name" type <n> bytes  for each offered file.
+  rxlog_total="$(sed -n "$((rxlog_offer_ln + 1)),$((rxlog_offer_ln + 20))p" "$RX_LOG" 2>/dev/null \
+    | awk '{ for (i = 2; i <= NF; i++) if ($i == "bytes") s += $(i - 1) } END { printf "%d", s + 0 }')"
+  case "$rxlog_total" in ''|*[!0-9]*) rxlog_total=0 ;; esac
+  _count="$(wc -l < "$OFFER_LIST_FILE" 2>/dev/null | tr -cd '0-9')"
+  _first="$(sed -n '1p' "$OFFER_LIST_FILE" 2>/dev/null)"
+  [ -n "${_count:-}" ] || _count=0
+  if [ "$_count" -gt 1 ]; then
+    _files="$_first (+$((_count - 1)) more)"
+  elif [ -n "$_first" ]; then
+    _files="$_first"
+  else
+    _files="a file"
+  fi
+
+  if [ -n "$_model" ]; then
+    _summary="\"$_sender\" (\"$_model\") wants to send: $_files"
+  else
+    _summary="\"$_sender\" wants to send: $_files"
+  fi
+
+  rx_begin "rx-$rxlog_offer_ln" "$_sender" "$_first"
+  touch "$RUN_DIR/.rx_mark" 2>/dev/null || true
+  rxlog_active=1
+
+  # Only Ask mode waits for an answer; Auto accepts in owly and must not show a
+  # card that has nothing to answer.
+  if [ "$(receive_mode)" = "ask" ]; then
+    printf '%s\n' "$_summary" > "$PENDING_FILE"
+    chmod 0600 "$PENDING_FILE" 2>/dev/null || true
+    log "incoming request from '$_sender': $_files"
+    bcast -a "$APP.ACTION_INCOMING_REQUEST" --es summary "$_summary" \
+      --es sender "$_sender" --es file "$_first" --es token "$rx_id"
+  else
+    log "incoming transfer from '$_sender': $_files (auto)"
+    # Indeterminate ping; rxlog_progress takes over with real bytes.
+    bcast_rx transfer -1 "" 0 "$rxlog_total"
+  fi
+  refresh_state
+}
+
+# Bytes owly has taken so far: everything sitting inside the staging directory.
+rxlog_staged_bytes() {
+  _sum=0
+  for _d in "$(resolve_download_dir)"/.owly-staging-*; do
+    [ -d "$_d" ] || continue
+    _n="$(find "$_d" -type f -exec stat -c %s {} \; 2>/dev/null \
+      | awk '{ s += $1 } END { printf "%d", s + 0 }')"
+    case "$_n" in ''|*[!0-9]*) _n=0 ;; esac
+    _sum=$((_sum + _n))
+  done
+  printf '%s' "$_sum"
+}
+
+# Live receiving progress, driven by the staging bytes rather than by guessed
+# milestones. Only runs once the offer has been answered (Ask) or accepted
+# (Auto), so the island shows "waiting for you" first and a real bar second.
+rxlog_progress() {
+  [ "$rxlog_active" = "1" ] || return 0
+  [ -f "$PENDING_FILE" ] && return 0
+
+  _done="$(rxlog_staged_bytes)"
+  _total="$rxlog_total"
+  # A VZip bundle is deflated, so extracted bytes can overtake the announced
+  # size; never claim 100% before the files are actually renamed into place.
+  _pct="$(pct_of "$_done" "$_total")"
+  if [ "$_pct" -gt 99 ]; then _pct=99; fi
+
+  # At most one update a second, and none unless the number actually moved.
+  if [ "$_pct" = "$rxlog_last_pct" ] && [ "$_done" = "$rxlog_last_done" ]; then
+    return 0
+  fi
+  if [ "$_pct" = "$rxlog_last_pct" ] && [ $((NOW_SECS - rxlog_last_bcast)) -lt 1 ]; then
+    return 0
+  fi
+
+  rxlog_last_pct="$_pct"
+  rxlog_last_done="$_done"
+  rxlog_last_bcast="$NOW_SECS"
+  if [ "$_total" -gt 0 ]; then
+    _label="$(human_bytes "$_done") / $(human_bytes "$_total")"
+  else
+    _label="$(human_bytes "$_done")"
+  fi
+  bcast_rx transfer "$_pct" "$_label" "$_done" "$_total"
+}
+
+rxlog_finish() {
+  _list="$(find "$(resolve_download_dir)" -maxdepth 2 -type f \
+    -newer "$RUN_DIR/.rx_mark" ! -name '.owly-staging-*' ! -name '._*' 2>/dev/null | sort)"
+  [ -n "$_list" ] || return 0
+
+  _total=0
+  _sig=""
+  while IFS= read -r _f; do
+    [ -e "$_f" ] || continue
+    _sz="$(num "$(stat -c %s "$_f" 2>/dev/null)")"
+    _total=$((_total + _sz))
+    _sig="$_sig$_f:$_sz;"
+  done <<EOF
+$_list
+EOF
+  [ -n "$_sig" ] || return 0
+
+  # Wait for the file set and sizes to stop moving, and for owly to be done with
+  # its staging directory. Two quiet seconds is enough for a rename to land.
+  if [ "$_sig" != "$rxlog_signature" ]; then
+    rxlog_signature="$_sig"
+    rxlog_stable_at="$NOW_SECS"
+    return 0
+  fi
+  [ $((NOW_SECS - rxlog_stable_at)) -ge 2 ] || return 0
+  if find "$(resolve_download_dir)" -maxdepth 1 -name '.owly-staging-*' 2>/dev/null | grep -q .; then
+    return 0
+  fi
+
+  log "receive done from '$rx_sender': $(printf '%s' "$_list" | tr '\n' ' ')"
+  # index_and_own consumes (and deletes) a list file, so hand it a private copy.
+  _own="$RUN_DIR/.rx_done.$$"
+  printf '%s\n' "$_list" > "$_own" 2>/dev/null || true
+  ( index_and_own "$_own" ) </dev/null >/dev/null 2>&1 &
+  bcast_rx done 100 "" "$_total" "$_total" --es paths "$_list"
+  rxlog_reset
+  rx_active=0
+  refresh_state
+}
+
+check_rx_log() {
+  [ -f "$RX_LOG" ] || return 0
+  update_now_secs
+
+  # start_receiver truncates receive.log, so a shrink means a new session and any
+  # offer we were tracking is gone with it.
+  _sz="$(file_byte_size "$RX_LOG")"
+  if [ "$_sz" -lt "$rxlog_log_size" ]; then
+    rxlog_offer_ln=0
+    rxlog_reset
+  fi
+  rxlog_log_size="$_sz"
+
+  _ln="$(grep -n 'wants to send:' "$RX_LOG" 2>/dev/null | tail -n 1 | cut -d: -f1)"
+  case "$_ln" in ''|*[!0-9]*) _ln=0 ;; esac
+
+  if [ "$_ln" -gt 0 ] && [ "$_ln" != "$rxlog_offer_ln" ]; then
+    rxlog_offer_ln="$_ln"
+    rxlog_offer_epoch="$NOW_SECS"
+    rxlog_signature=""
+    rxlog_stable_at="$NOW_SECS"
+    rxlog_announce
+    return 0
+  fi
+
+  [ "$rxlog_active" = "1" ] || return 0
+
+  # Still waiting for the user to answer.
+  if [ -f "$PENDING_FILE" ]; then
+    # owly answers its own prompt with nothing when the ask window expires: the
+    # sender is told the offer was declined and the receiver moves on. Clear the
+    # card instead of leaving an Accept button that can no longer answer, and say
+    # so in the log - a prompt nobody saw is then visible afterwards.
+    _to="$(grep -n 'timed out' "$RX_LOG" 2>/dev/null | tail -n 1 | cut -d: -f1)"
+    case "$_to" in ''|*[!0-9]*) _to=0 ;; esac
+    if [ "$_to" -gt 0 ] && [ "$_to" -gt "$rxlog_offer_ln" ]; then
+      log "offer from '$rx_sender' expired unanswered; owly declined it"
+      rm -f "$PENDING_FILE"
+      bcast_rx declined -1 "no answer" 0 0
+      rxlog_reset
+      rx_active=0
+      refresh_state
+    fi
+    return 0
+  fi
+
+  rxlog_progress
+  rxlog_finish
+  # rxlog_finish clears the state when the transfer completed; don't keep
+  # counting down the timeout on top of a finished transfer.
+  [ "$rxlog_active" = "1" ] || return 0
+
+  # Give up after two minutes so a withdrawn offer cannot leave the island up.
+  if [ $((NOW_SECS - rxlog_offer_epoch)) -ge 120 ]; then
+    log "incoming offer timed out; clearing"
+    bcast_rx withdrawn -1 "" 0 0
+    rm -f "$PENDING_FILE"
+    rxlog_reset
+    rx_active=0
+    refresh_state
+  fi
+}
+
+# ── Send status (tx_status.tsv) ───────────────────────────────────────────────
+last_tx_line=""
+tx_active=0
+tx_last_pct=-2
+tx_last_bcast=0
+
+check_tx_status() {
+  [ -f "$TX_STATUS" ] || return 0
+  _line=""
+  IFS= read -r _line < "$TX_STATUS" 2>/dev/null || true
+  [ -n "$_line" ] || return 0
+  [ "$_line" = "$last_tx_line" ] && return 0
+  last_tx_line="$_line"
+
+  _stage="$(printf '%s' "$_line" | cut -f2)"
+  case "$_stage" in
+    preparing|asking|sending) tx_active=1 ;;
+    *) tx_active=0 ;;
+  esac
+  _done="$(num "$(printf '%s' "$_line" | cut -f3)")"
+  _total="$(num "$(printf '%s' "$_line" | cut -f4)")"
+  _peer="$(printf '%s' "$_line" | cut -f5)"
+  _file="$(printf '%s' "$_line" | cut -f6)"
+  _detail="$(printf '%s' "$_line" | cut -f7-)"
+  update_now_secs
+  _pct="$(pct_of "$_done" "$_total")"
+  if [ "$_stage" = "sending" ]; then
+    if [ "$_pct" = "$tx_last_pct" ] && [ $((NOW_SECS - tx_last_bcast)) -lt 1 ]; then
+      return 0
+    fi
+    if [ "$_total" -gt 0 ]; then
+      _detail="$(human_bytes "$_done") / $(human_bytes "$_total")"
+    fi
+  else
+    log "send $_stage to '$_peer' ($_file) $_detail"
+  fi
+  [ "$_stage" = "done" ] && _pct=100
+  tx_last_pct="$_pct"
+  tx_last_bcast="$NOW_SECS"
+  bcast -a "$APP.ACTION_SEND_PROGRESS" --es stage "$_stage" --es peer "$_peer" --es file "$_file" \
+    --ei progress "$_pct" --es detail "$_detail" --el bytes "$_done" --el total "$_total"
+}
+
+# ── Idle auto-off ─────────────────────────────────────────────────────────────
+discoverable_since=0
+auto_off_rx_bytes=0
+last_rx_pid=""
+
+is_discoverable() {
+  [ -f "$STATE_FILE" ] || return 1
+  grep -q '"discoverable":true' "$STATE_FILE" 2>/dev/null || return 1
+  grep -qE '"mode":"(ask|auto)"' "$STATE_FILE" 2>/dev/null
+}
+
+check_auto_off() {
+  update_now_secs
+  if is_discoverable; then
+    cur_rx_pid=""
+    [ -f "$RX_PID_FILE" ] && cur_rx_pid="$(tr -cd '0-9' < "$RX_PID_FILE" 2>/dev/null)"
+    cur_rx_bytes="$(file_byte_size "$RX_LOG")"
+    if [ "$discoverable_since" -eq 0 ] || [ "$rx_active" = "1" ] ||
+       [ "$cur_rx_pid" != "$last_rx_pid" ] || [ "$cur_rx_bytes" -ne "$auto_off_rx_bytes" ]; then
+      discoverable_since="$NOW_SECS"
+      last_rx_pid="$cur_rx_pid"
+      auto_off_rx_bytes="$cur_rx_bytes"
+    fi
+    elapsed=$((NOW_SECS - discoverable_since))
+    if [ "$DISCOVERABLE_TIMEOUT_SECS" -gt 0 ] && [ "$elapsed" -ge "$DISCOVERABLE_TIMEOUT_SECS" ]; then
+      log "auto-off: idle discoverable for ${elapsed}s; running set-mode off"
+      "$CTL" set-mode off >/dev/null 2>&1 || true
+      broadcast_state_changed
+      discoverable_since=0
+    fi
+  else
+    discoverable_since=0
+  fi
+}
+
+# Ignore whatever status was left over from before this daemon started.
+[ -f "$RX_STATUS" ] && IFS= read -r last_rx_line < "$RX_STATUS" 2>/dev/null
+[ -f "$TX_STATUS" ] && IFS= read -r last_tx_line < "$TX_STATUS" 2>/dev/null
+case "$last_rx_line" in *"${TAB}asking${TAB}"*) ;; *) rm -f "$PENDING_FILE" ;; esac
+
+idle_sig() {
+  _drv=0
+  [ -e /sys/module/qca_cld3_kiwi_v2/parameters/awdl_enable ] && _drv=1
+  _en=0
+  [ -r /sys/module/qca_cld3_kiwi_v2/parameters/awdl_status ] &&
+    grep -q 'enabled=1' /sys/module/qca_cld3_kiwi_v2/parameters/awdl_status 2>/dev/null && _en=1
+  _st=0; [ -f "$RUN_DIR/standalone.pid" ] && _st=1
+  _rx=0; [ -f "$RX_PID_FILE" ] && _rx=1
+  _pe=0; [ -f "$PEERS_FILE" ] && _pe=1
+  _er=0; [ -f "$RUN_DIR/last_error.txt" ] && _er=1
+  printf '%s:%s:%s:%s:%s:%s' "$_drv" "$_en" "$_st" "$_rx" "$_pe" "$_er"
+}
+
+log "started pid=$$ version=$(sed -n 's/^version=//p' "$SCRIPT_DIR/../module.prop" 2>/dev/null | head -n1) (auto-off=${DISCOVERABLE_TIMEOUT_SECS}s)"
+tick=0
+last_idle_sig=""
+while true; do
+  check_rx_status
+  check_rx_log
+  check_tx_status
+  if [ "$rx_active" = "1" ] || [ "$tx_active" = "1" ] ||
+     [ -f "$RUN_DIR/standalone.pid" ] || [ -f "$RX_PID_FILE" ] || [ -f "$PENDING_FILE" ]; then
+    if [ $((tick % 10)) -eq 0 ]; then
+      refresh_state
+    fi
+    if [ $((tick % 5)) -eq 0 ]; then
+      check_auto_off
+    fi
+    tick=$((tick + 1))
+    sleep 0.25
+  else
+    _sig="$(idle_sig)"
+    if [ "$_sig" != "$last_idle_sig" ] || [ $((tick % 30)) -eq 0 ]; then
+      last_idle_sig="$_sig"
+      refresh_state
+    fi
+    tick=$((tick + 1))
+    sleep 2
+  fi
+done

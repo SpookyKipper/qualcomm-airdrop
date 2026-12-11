@@ -1,0 +1,64 @@
+#!/system/bin/sh
+# Read-only AWDL state snapshot for the POCO F8 Pro (annibale) port.
+# Run as root after each gate in docs/RUNBOOK-ANNIBALE.md; it changes nothing.
+# Writes /sdcard/annibale_awdl_snapshot-<timestamp>/ plus a .tar.gz next to it.
+
+OUT="/sdcard/annibale_awdl_snapshot-$(date +%Y%m%d-%H%M%S)"
+MODDIR="$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)"
+[ -d "$MODDIR" ] || MODDIR=/data/adb/modules/poco-f8-pro-airdrop
+PARAMS=/sys/module/qca_cld3_kiwi_v2/parameters
+RUN_DIR=/data/local/tmp/awdl
+CFG_DIR=/data/adb/poco-f8-pro-airdrop
+[ -d "$CFG_DIR" ] || CFG_DIR="$RUN_DIR/config"
+
+mkdir -p "$OUT" 2>/dev/null || { echo "ERROR: cannot create $OUT" >&2; exit 1; }
+
+{
+  echo "== date";        date
+  echo "== uname";       uname -a
+  echo "== getenforce";  getenforce
+  echo "== modules";     grep -E 'qca_cld3_kiwi_v2|cfg80211|cnss|qcom_iommu_util|ipam' /proc/modules
+  echo "== tainted";     cat /proc/sys/kernel/tainted
+} > "$OUT/env.txt" 2>&1
+
+{
+  for f in "$PARAMS"/*; do
+    [ -e "$f" ] || continue
+    echo "$(basename "$f")=$(cat "$f" 2>/dev/null)"
+  done
+} > "$OUT/params.txt" 2>&1
+
+{
+  for i in wlan0 awdl0 awdlndi0 awdlmon0; do
+    [ -d "/sys/class/net/$i" ] || continue
+    echo "===== $i"
+    ip -d link show "$i" 2>&1
+    ip addr show "$i" 2>&1
+  done
+  echo "===== all interfaces"
+  ip -o link show 2>&1
+  echo "===== iw dev"
+  iw dev 2>&1 || echo "(iw unavailable)"
+} > "$OUT/interfaces.txt" 2>&1
+
+{
+  dmesg 2>/dev/null | grep -iE 'awdl|qca_cld|hdd|cnss|icnss|dp_mon|dp_rx_mon|rx_pkt_tlv|kcfi|cfg80211' | tail -n 2000
+} > "$OUT/dmesg_awdl.txt" 2>&1
+
+{
+  echo "== state.json";          cat "$RUN_DIR/state.json" 2>/dev/null
+  echo "== last_error.txt";      cat "$RUN_DIR/last_error.txt" 2>/dev/null
+  echo "== pending.txt";         cat "$RUN_DIR/pending.txt" 2>/dev/null
+  echo "== config.env (redacted)"; sed 's/\(MAC[A-Z_]*=\).*/\1<redacted>/' "$CFG_DIR/config.env" 2>/dev/null
+} > "$OUT/state.txt" 2>&1
+
+for l in load.log standalone.log airdropd.log receive.log service.log; do
+  [ -f "$RUN_DIR/$l" ] && tail -n 300 "$RUN_DIR/$l" > "$OUT/log_$l" 2>&1
+done
+
+[ -x "$MODDIR/bin/airdropctl" ] && "$MODDIR/bin/airdropctl" status > "$OUT/airdropctl_status.txt" 2>&1
+
+cd /sdcard 2>/dev/null && tar -czf "$OUT.tar.gz" "$(basename "$OUT")" 2>/dev/null
+echo "Wrote $OUT"
+[ -f "$OUT.tar.gz" ] && echo "Archive $OUT.tar.gz ($(ls -lh "$OUT.tar.gz" 2>/dev/null | awk '{print $5}'))"
+echo "Pull with: adb pull $OUT.tar.gz"

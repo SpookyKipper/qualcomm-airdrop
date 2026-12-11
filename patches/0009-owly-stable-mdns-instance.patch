@@ -1,0 +1,70 @@
+diff --git a/crates/owly-cli/src/airdrop.rs b/crates/owly-cli/src/airdrop.rs
+index c7d9627..7b0b15c 100644
+--- a/crates/owly-cli/src/airdrop.rs
++++ b/crates/owly-cli/src/airdrop.rs
+@@ -434,6 +434,56 @@ fn random_service_id() -> io::Result<String> {
+     Ok(mdns::service_id(bytes))
+ }
+ 
++/// Stable AirDrop instance id.
++///
++/// `random_service_id` mints a fresh instance per process, so every restart of
++/// the receiver advertised another "<name> (id)" and never withdrew the previous
++/// one - an Apple device accumulated a ghost entry per restart. The AWDL MAC is
++/// not a stable source either, because airdropctl may roll it every session
++/// (--random-mac), so the launcher pins the id in OWLY_MDNS_ID and we only fall
++/// back to the interface MAC, then to the link-local address.
++fn stable_service_id(iface: &Interface) -> String {
++    if let Ok(raw) = std::env::var("OWLY_MDNS_ID") {
++        let src = raw.trim().as_bytes();
++        if src.len() == 12 {
++            let mut bytes = [0u8; 6];
++            let mut ok = true;
++            for (i, byte) in bytes.iter_mut().enumerate() {
++                match (
++                    (src[i * 2] as char).to_digit(16),
++                    (src[i * 2 + 1] as char).to_digit(16),
++                ) {
++                    (Some(hi), Some(lo)) => *byte = (hi * 16 + lo) as u8,
++                    _ => {
++                        ok = false;
++                        break;
++                    }
++                }
++            }
++            if ok {
++                return mdns::service_id(bytes);
++            }
++        }
++    }
++    let mac = std::fs::read_to_string(format!("/sys/class/net/{}/address", iface.name))
++        .ok()
++        .and_then(|text| {
++            let mut bytes = [0u8; 6];
++            let mut parts = text.trim().split(':');
++            for byte in &mut bytes {
++                *byte = u8::from_str_radix(parts.next()?, 16).ok()?;
++            }
++            parts.next().is_none().then_some(bytes)
++        });
++    let bytes = mac.unwrap_or_else(|| {
++        let octets = iface.addr.octets();
++        [
++            octets[10], octets[11], octets[12], octets[13], octets[14], octets[15],
++        ]
++    });
++    mdns::service_id(bytes)
++}
++
+ /// BLE-5: a fresh tag per advert.
+ fn random_tag() -> io::Result<[u8; 3]> {
+     let mut tag = [0; 3];
+@@ -744,7 +794,7 @@ async fn run_receiver(
+     let (receiver, mut events) = Receiver::bind(addr, &identity, Options::new(config, dir)).await?;
+     tokio::spawn(receiver.run());
+ 
+-    let service_id = random_service_id()?;
++    let service_id = stable_service_id(iface);
+     let registration = if no_mdns {
+         None
+     } else {
