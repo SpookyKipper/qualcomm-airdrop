@@ -1,6 +1,6 @@
 id=poco-f8-pro-airdrop
 name=POCO F8 Pro (annibale) - Native AirDrop (AWDL / owly)
-version=2.0.9-OS4.0.6.0-k6.6.118
-versionCode=209
+version=2.0.10-OS4.0.6.0-k6.6.118
+versionCode=210
 author=SpookyKipper
 description=RAM-only concurrent AWDL driver + owly AirDrop daemon for POCO F8 Pro (annibale, OS4.0.6.0.XPKMIXM, kernel 6.6.118, qca_cld3_kiwi_v2). Root-only control, preflight checks, auto-rollback to stock Wi-Fi. Locked bootloader: no boot service, nothing is swapped at boot, a reboot is always the rollback. Zero /vendor, /vendor_dlkm or /boot edits.
