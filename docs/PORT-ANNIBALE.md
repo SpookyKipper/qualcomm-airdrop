@@ -869,7 +869,7 @@ What does need attention:
 - The framework is **HyperOS 4 / Android 17**. The island protocol in the app is v3. Verify
   the protocol version advertised by `SystemUI` on this build before trusting the island;
   if it has moved, the fallback path is a standard notification.
-- Bundle id stays `com.th0rgal.razrairdrop` (shared with the upstream app). Paths
+- Bundle id stays `com.spookysrv.annibale_airdrop` (shared with the upstream app). Paths
   `xiaomi15-airdrop` / `data/adb/xiaomi15-airdrop` should be renamed to
   `poco-f8-pro-airdrop` consistent with dropping `dada` support.
 - `build_android_app.sh` targets SDK 35 / build-tools 35.0.0. Fine on A17 devices, but

@@ -1,4 +1,4 @@
-package com.th0rgal.razrairdrop
+package com.spookysrv.annibale_airdrop
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -98,7 +98,7 @@ class AirDropWakeService : Service() {
         private const val TAG = "AirDropWakeService"
         private const val CHANNEL_ID = "airdrop_discoverable"
         private const val NOTIF_ID = 4201
-        private const val ACTION_STOP = "com.th0rgal.razrairdrop.WAKE_STOP"
+        private const val ACTION_STOP = "com.spookysrv.annibale_airdrop.WAKE_STOP"
         private const val EXTRA_LOW_POWER = "low_power"
 
         fun sync(context: Context, active: Boolean, lowPower: Boolean) {

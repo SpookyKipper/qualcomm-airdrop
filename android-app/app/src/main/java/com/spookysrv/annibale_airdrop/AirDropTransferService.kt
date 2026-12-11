@@ -1,4 +1,4 @@
-package com.th0rgal.razrairdrop
+package com.spookysrv.annibale_airdrop
 
 import android.Manifest
 import android.app.Notification

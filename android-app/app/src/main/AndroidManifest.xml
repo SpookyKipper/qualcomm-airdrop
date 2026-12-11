@@ -3,9 +3,9 @@
 
     <!-- Only this app (same signature) and root/system may send control broadcasts to the receiver. -->
     <permission
-        android:name="com.th0rgal.razrairdrop.permission.CONTROL"
+        android:name="com.spookysrv.annibale_airdrop.permission.CONTROL"
         android:protectionLevel="signature" />
-    <uses-permission android:name="com.th0rgal.razrairdrop.permission.CONTROL" />
+    <uses-permission android:name="com.spookysrv.annibale_airdrop.permission.CONTROL" />
 
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
@@ -93,19 +93,19 @@
         <receiver
             android:name=".AirDropBroadcastReceiver"
             android:exported="true"
-            android:permission="com.th0rgal.razrairdrop.permission.CONTROL">
+            android:permission="com.spookysrv.annibale_airdrop.permission.CONTROL">
             <intent-filter>
-                <action android:name="com.th0rgal.razrairdrop.ACTION_STATE_CHANGED" />
-                <action android:name="com.th0rgal.razrairdrop.ACTION_INCOMING_REQUEST" />
-                <action android:name="com.th0rgal.razrairdrop.ACTION_ACCEPT_REQUEST" />
-                <action android:name="com.th0rgal.razrairdrop.ACTION_DECLINE_REQUEST" />
-                <action android:name="com.th0rgal.razrairdrop.ACTION_CANCEL_RECEIVE" />
-                <action android:name="com.th0rgal.razrairdrop.ACTION_CANCEL_SEND" />
+                <action android:name="com.spookysrv.annibale_airdrop.ACTION_STATE_CHANGED" />
+                <action android:name="com.spookysrv.annibale_airdrop.ACTION_INCOMING_REQUEST" />
+                <action android:name="com.spookysrv.annibale_airdrop.ACTION_ACCEPT_REQUEST" />
+                <action android:name="com.spookysrv.annibale_airdrop.ACTION_DECLINE_REQUEST" />
+                <action android:name="com.spookysrv.annibale_airdrop.ACTION_CANCEL_RECEIVE" />
+                <action android:name="com.spookysrv.annibale_airdrop.ACTION_CANCEL_SEND" />
                 <!-- Dynamic Island demo/test: adb shell am broadcast -a ACTION_DEMO_ISLAND -e stage ask|transfer|done|hide -->
-                <action android:name="com.th0rgal.razrairdrop.ACTION_DEMO_ISLAND" />
+                <action android:name="com.spookysrv.annibale_airdrop.ACTION_DEMO_ISLAND" />
                 <!-- Auto-mode receive progress from airdropd: stage=transfer|done|hide -->
-                <action android:name="com.th0rgal.razrairdrop.ACTION_TRANSFER_PROGRESS" />
-                <action android:name="com.th0rgal.razrairdrop.ACTION_SEND_PROGRESS" />
+                <action android:name="com.spookysrv.annibale_airdrop.ACTION_TRANSFER_PROGRESS" />
+                <action android:name="com.spookysrv.annibale_airdrop.ACTION_SEND_PROGRESS" />
             </intent-filter>
         </receiver>
 

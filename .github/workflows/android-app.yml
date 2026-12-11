@@ -1,6 +1,6 @@
 name: Android app
 
-# Builds the shared companion APK (com.th0rgal.razrairdrop) for both device ports.
+# Builds the shared companion APK (com.spookysrv.annibale_airdrop) for both device ports.
 # The kernel module is not built here: it needs clang r510928 plus the Xiaomi trees
 # and is documented in scripts/build/build_annibale_ko.sh / docs/PORT-ANNIBALE.md.
 

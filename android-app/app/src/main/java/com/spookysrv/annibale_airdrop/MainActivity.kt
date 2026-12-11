@@ -1,4 +1,4 @@
-package com.th0rgal.razrairdrop
+package com.spookysrv.annibale_airdrop
 
 import android.Manifest
 import android.app.StatusBarManager
@@ -44,8 +44,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import com.th0rgal.razrairdrop.ui.theme.LocalOrbPalette
-import com.th0rgal.razrairdrop.ui.theme.RazrAirDropTheme
+import com.spookysrv.annibale_airdrop.ui.theme.LocalOrbPalette
+import com.spookysrv.annibale_airdrop.ui.theme.RazrAirDropTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 

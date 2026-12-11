@@ -360,8 +360,8 @@ vpn_warn() {
 
 notify_app_state() {
   _st="$(cat "$STATE_FILE" 2>/dev/null)"
-  am broadcast -a com.th0rgal.razrairdrop.ACTION_STATE_CHANGED \
-    -n com.th0rgal.razrairdrop/.AirDropBroadcastReceiver -f 0x01000020 \
+  am broadcast -a com.spookysrv.annibale_airdrop.ACTION_STATE_CHANGED \
+    -n com.spookysrv.annibale_airdrop/.AirDropBroadcastReceiver -f 0x01000020 \
     --es state "$_st" </dev/null >/dev/null 2>&1 || true
 }
 

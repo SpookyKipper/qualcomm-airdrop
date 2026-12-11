@@ -34,11 +34,11 @@ val appVersionCode = requireNotNull(moduleProp.getProperty("versionCode")?.trim(
 }
 
 android {
-    namespace = "com.th0rgal.razrairdrop"
+    namespace = "com.spookysrv.annibale_airdrop"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.th0rgal.razrairdrop"
+        applicationId = "com.spookysrv.annibale_airdrop"
         minSdk = 31
         targetSdk = 35
         versionCode = appVersionCode

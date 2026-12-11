@@ -1,4 +1,4 @@
-package com.th0rgal.razrairdrop
+package com.spookysrv.annibale_airdrop
 
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService

@@ -30,7 +30,7 @@ TX_STATUS="$RUN_DIR/tx_status.tsv"
 PEERS_FILE="${PEERS_FILE:-$RUN_DIR/peers.txt}"
 PEER_NAMES_FILE="$RUN_DIR/peer_names.tsv"
 DISCOVERABLE_TIMEOUT_SECS="${DISCOVERABLE_TIMEOUT_SECS:-600}"
-APP="com.th0rgal.razrairdrop"
+APP="com.spookysrv.annibale_airdrop"
 RCV="$APP/.AirDropBroadcastReceiver"
 TAB="$(printf '\t')"
 

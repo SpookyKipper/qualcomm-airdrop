@@ -1,4 +1,4 @@
-# Companion app (`com.th0rgal.razrairdrop`)
+# Companion app (`com.spookysrv.annibale_airdrop`)
 
 Shared by both device ports. Nothing here is device-specific: the app resolves the module
 directory at runtime and reads the driver parameters for whichever chip is present.

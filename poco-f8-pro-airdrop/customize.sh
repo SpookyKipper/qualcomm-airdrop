@@ -103,6 +103,16 @@ mkdir -p /data/adb/poco-f8-pro-airdrop
 chmod 0700 /data/adb/poco-f8-pro-airdrop
 sed -i -e "s/^AUTO_START=.*/AUTO_START='0'/" /data/adb/poco-f8-pro-airdrop/config.env 2>/dev/null || true
 
+# 2.0.11 renamed the package to com.spookysrv.annibale_airdrop. The old id cannot be
+# upgraded in place (different package, not just a different signer), and leaving it
+# installed means a second AirDrop app keeps a QS tile and a notification listener
+# registered. Remove it once, visibly.
+if [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] \
+   && pm path com.th0rgal.razrairdrop >/dev/null 2>&1; then
+  ui_print "- Removing the pre-2.0.11 app (com.th0rgal.razrairdrop)"
+  pm uninstall com.th0rgal.razrairdrop >/dev/null 2>&1 || true
+fi
+
 rm -f /data/adb/poco-f8-pro-airdrop/.apk_installed
 if [ -f "$MODPATH/poco-f8-pro-airdrop.apk" ] && [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ]; then
   ui_print "- Installing companion app..."
@@ -114,7 +124,7 @@ if [ -f "$MODPATH/poco-f8-pro-airdrop.apk" ] && [ "$(getprop sys.boot_completed 
       ;;
     *UPDATE_INCOMPATIBLE*|*signatures*)
       ui_print "- Old app has a different signature: replacing it"
-      pm uninstall com.th0rgal.razrairdrop >/dev/null 2>&1
+      pm uninstall com.spookysrv.annibale_airdrop >/dev/null 2>&1
       if pm install "$MODPATH/poco-f8-pro-airdrop.apk" 2>&1 | grep -q Success; then
         ui_print "- Companion app installed"
         touch /data/adb/poco-f8-pro-airdrop/.apk_installed

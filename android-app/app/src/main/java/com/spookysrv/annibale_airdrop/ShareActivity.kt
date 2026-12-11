@@ -1,4 +1,4 @@
-package com.th0rgal.razrairdrop
+package com.spookysrv.annibale_airdrop
 
 import android.content.Intent
 import android.graphics.Color as AndroidColor
@@ -40,8 +40,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.th0rgal.razrairdrop.ui.theme.LocalOrbPalette
-import com.th0rgal.razrairdrop.ui.theme.RazrAirDropTheme
+import com.spookysrv.annibale_airdrop.ui.theme.LocalOrbPalette
+import com.spookysrv.annibale_airdrop.ui.theme.RazrAirDropTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -555,7 +555,7 @@ private fun AirDropPeerCell(
     peer: AirDropPeer,
     state: PeerState,
     clickable: Boolean,
-    palette: com.th0rgal.razrairdrop.ui.theme.OrbPalette,
+    palette: com.spookysrv.annibale_airdrop.ui.theme.OrbPalette,
     onClick: () -> Unit,
     avatarSize: Dp = 68.dp,
 ) {
@@ -718,7 +718,7 @@ private fun AirDropPeerCell(
 
 /** Pulsing radar animation shown while scanning with no peers yet. */
 @Composable
-private fun ScanningPlaceholder(palette: com.th0rgal.razrairdrop.ui.theme.OrbPalette) {
+private fun ScanningPlaceholder(palette: com.spookysrv.annibale_airdrop.ui.theme.OrbPalette) {
     val infiniteTransition = rememberInfiniteTransition(label = "radar")
     val pulse by infiniteTransition.animateFloat(
         initialValue = 0.3f,

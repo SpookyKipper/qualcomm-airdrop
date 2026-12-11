@@ -85,7 +85,7 @@ if [ -f "$MODPATH/xiaomi15-airdrop.apk" ] && [ "$(getprop sys.boot_completed 2>/
       ;;
     *UPDATE_INCOMPATIBLE*|*signatures*)
       ui_print "- Old app has a different signature: replacing it"
-      pm uninstall com.th0rgal.razrairdrop >/dev/null 2>&1
+      pm uninstall com.spookysrv.annibale_airdrop >/dev/null 2>&1
       if pm install "$MODPATH/xiaomi15-airdrop.apk" 2>&1 | grep -q Success; then
         ui_print "- Companion app installed"
         touch /data/adb/xiaomi15-airdrop/.apk_installed

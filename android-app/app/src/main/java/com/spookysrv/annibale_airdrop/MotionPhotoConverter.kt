@@ -1,4 +1,4 @@
-package com.th0rgal.razrairdrop
+package com.spookysrv.annibale_airdrop
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -1535,7 +1535,7 @@ object MotionPhotoConverter {
         sb.append("SRC=").append(shellQuote(stagedOut.absolutePath)).append('\n')
         sb.append("STEM=").append(shellQuote(stem)).append('\n')
         sb.append("EXT=").append(shellQuote(ext)).append('\n')
-        sb.append("APP=").append(shellQuote(BuildConfig.APPLICATION_ID.ifEmpty { "com.th0rgal.razrairdrop" })).append('\n')
+        sb.append("APP=").append(shellQuote(BuildConfig.APPLICATION_ID.ifEmpty { "com.spookysrv.annibale_airdrop" })).append('\n')
         sb.append(
             """
             n=0
@@ -1591,7 +1591,7 @@ object MotionPhotoConverter {
     }
 
     private object BuildConfig {
-        const val APPLICATION_ID = "com.th0rgal.razrairdrop"
+        const val APPLICATION_ID = "com.spookysrv.annibale_airdrop"
     }
 
     private fun runSuScript(script: String, timeoutSec: Long): String? {

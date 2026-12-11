@@ -1,4 +1,4 @@
-package com.th0rgal.razrairdrop
+package com.spookysrv.annibale_airdrop
 
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -21,17 +21,17 @@ class AirDropBroadcastReceiver : BroadcastReceiver() {
 
     companion object {
         private const val TAG = "AirDropReceiver"
-        const val ACTION_STATE_CHANGED = "com.th0rgal.razrairdrop.ACTION_STATE_CHANGED"
-        const val ACTION_INCOMING_REQUEST = "com.th0rgal.razrairdrop.ACTION_INCOMING_REQUEST"
-        const val ACTION_ACCEPT_REQUEST = "com.th0rgal.razrairdrop.ACTION_ACCEPT_REQUEST"
-        const val ACTION_DECLINE_REQUEST = "com.th0rgal.razrairdrop.ACTION_DECLINE_REQUEST"
-        const val ACTION_CANCEL_RECEIVE = "com.th0rgal.razrairdrop.ACTION_CANCEL_RECEIVE"
-        const val ACTION_CANCEL_SEND = "com.th0rgal.razrairdrop.ACTION_CANCEL_SEND"
-        const val ACTION_DEMO_ISLAND = "com.th0rgal.razrairdrop.ACTION_DEMO_ISLAND"
+        const val ACTION_STATE_CHANGED = "com.spookysrv.annibale_airdrop.ACTION_STATE_CHANGED"
+        const val ACTION_INCOMING_REQUEST = "com.spookysrv.annibale_airdrop.ACTION_INCOMING_REQUEST"
+        const val ACTION_ACCEPT_REQUEST = "com.spookysrv.annibale_airdrop.ACTION_ACCEPT_REQUEST"
+        const val ACTION_DECLINE_REQUEST = "com.spookysrv.annibale_airdrop.ACTION_DECLINE_REQUEST"
+        const val ACTION_CANCEL_RECEIVE = "com.spookysrv.annibale_airdrop.ACTION_CANCEL_RECEIVE"
+        const val ACTION_CANCEL_SEND = "com.spookysrv.annibale_airdrop.ACTION_CANCEL_SEND"
+        const val ACTION_DEMO_ISLAND = "com.spookysrv.annibale_airdrop.ACTION_DEMO_ISLAND"
         /** Receive progress from airdropd (stage=transfer|done|failed|withdrawn|declined|cancelled|hide). */
-        const val ACTION_TRANSFER_PROGRESS = "com.th0rgal.razrairdrop.ACTION_TRANSFER_PROGRESS"
+        const val ACTION_TRANSFER_PROGRESS = "com.spookysrv.annibale_airdrop.ACTION_TRANSFER_PROGRESS"
         /** Send progress from airdropd (stage=preparing|asking|sending|done|declined|cancelled|failed). */
-        const val ACTION_SEND_PROGRESS = "com.th0rgal.razrairdrop.ACTION_SEND_PROGRESS"
+        const val ACTION_SEND_PROGRESS = "com.spookysrv.annibale_airdrop.ACTION_SEND_PROGRESS"
 
         @Volatile private var cancelledReceiveId: String? = null
         @Volatile private var receiveCancelGraceUntil: Long = 0L

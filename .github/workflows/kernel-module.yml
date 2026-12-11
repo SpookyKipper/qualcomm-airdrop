@@ -273,7 +273,7 @@ jobs:
           - `qca_cld3_kiwi_v2-awdl.ko` — AWDL + monitor coexistence, ABI-gated against the stock driver
           - `qca_cld3_kiwi_v2-baseline.ko` — unpatched control build from the same tree
           - `poco-f8-pro-airdrop-magisk-*.zip` — flashable Magisk/KernelSU bundle (module + `owly` + APK)
-          - `poco-f8-pro-airdrop.apk` — companion app (`com.th0rgal.razrairdrop`)
+          - `poco-f8-pro-airdrop.apk` — companion app (`com.spookysrv.annibale_airdrop`)
 
           Verify against `SHA256SUMS.txt`. Nothing under `/vendor`, `/vendor_dlkm` or `/boot` is touched;
           the stock driver is replaced in RAM only, so a reboot rolls back.

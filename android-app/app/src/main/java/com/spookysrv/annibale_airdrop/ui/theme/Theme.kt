@@ -1,4 +1,4 @@
-package com.th0rgal.razrairdrop.ui.theme
+package com.spookysrv.annibale_airdrop.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
