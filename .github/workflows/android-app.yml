@@ -10,11 +10,15 @@ on:
     paths:
       - 'android-app/**'
       - 'scripts/build/sign_apk_hybrid.sh'
+      # The APK's versionName and versionCode are read from this file at configuration
+      # time, so a bump here changes the APK and has to rebuild it.
+      - 'poco-f8-pro-airdrop/module.prop'
       - '.github/workflows/android-app.yml'
   pull_request:
     paths:
       - 'android-app/**'
       - 'scripts/build/sign_apk_hybrid.sh'
+      - 'poco-f8-pro-airdrop/module.prop'
       - '.github/workflows/android-app.yml'
 
 permissions:

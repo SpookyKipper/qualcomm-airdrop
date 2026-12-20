@@ -27,6 +27,7 @@ RX_LOG="$RUN_DIR/receive.log"
 RX_PID_FILE="$RUN_DIR/receive.pid"
 RX_STATUS="$RUN_DIR/rx_status.tsv"
 TX_STATUS="$RUN_DIR/tx_status.tsv"
+TX_LOG="$RUN_DIR/send.log"
 PEERS_FILE="${PEERS_FILE:-$RUN_DIR/peers.txt}"
 PEER_NAMES_FILE="$RUN_DIR/peer_names.tsv"
 DISCOVERABLE_TIMEOUT_SECS="${DISCOVERABLE_TIMEOUT_SECS:-600}"
@@ -637,6 +638,135 @@ check_tx_status() {
     --ei progress "$_pct" --es detail "$_detail" --el bytes "$_done" --el total "$_total"
 }
 
+# ── Send progress from owly's own output (send.log) ─────────────────────────
+# tx_status.tsv, which check_tx_status above reads, has no writer: patches/0007 (the
+# one that would write it from owly) is not applied by any build script, so cancel-send
+# was the only thing that ever produced a line. The card therefore sat at "Looking for
+# device…" for the whole transfer even though the peer had accepted.
+#
+# owly already prints everything needed, we were just deleting it:
+#   looking for "iPad" for 30 s...
+#   sending to "iPad" at 192.168.1.7:8771
+#   accepted
+#   \r1234 / 5678 bytes          <- no newline, hence the tr below
+#   delivered | declined | failed: reason
+txlog_log_size=0
+txlog_stage=""
+txlog_peer=""
+txlog_pct=-2
+txlog_detail=""
+txlog_bcast=0
+txlog_pending=0
+
+check_tx_log() {
+  [ -f "$TX_LOG" ] || return 0
+  update_now_secs
+
+  # cmd_send truncates send.log, so a shrink (or an empty file) means a new send started.
+  _sz="$(file_byte_size "$TX_LOG")"
+  if [ "$_sz" -lt "$txlog_log_size" ]; then
+    txlog_stage=""
+    txlog_peer=""
+    txlog_pct=-2
+    txlog_detail=""
+    txlog_bcast=0
+    txlog_pending=0
+  fi
+  [ "$_sz" = "$txlog_log_size" ] && [ "$txlog_pending" = "0" ] && return 0
+  txlog_log_size="$_sz"
+  [ "$_sz" -gt 0 ] || return 0
+
+  # One pass over the tail; the last line that matches anything wins, which is exactly
+  # the current state. Here-strings keep this out of a subshell so the assignments stick.
+  _stage=""
+  _peer=""
+  _bytes=0
+  _total=0
+  _detail=""
+  while IFS= read -r _l; do
+    case "$_l" in
+      *'looking for '*)
+        _stage="preparing"
+        _detail="Looking for device…"
+        ;;
+      *'sending to "'*' at '*)
+        _stage="sending"
+        _peer="$(printf '%s' "$_l" | sed -n 's/.*sending to "\([^"]*\)".*/\1/p')"
+        _detail="Connecting…"
+        ;;
+      accepted)
+        _stage="sending"
+        _detail="Accepted…"
+        ;;
+      *' bytes'*)
+        case "$_l" in
+          *' / '*)
+            _bytes="$(num "$(printf '%s' "$_l" | awk '{print $1}')")"
+            _total="$(num "$(printf '%s' "$_l" | awk '{print $3}')")"
+            _stage="sending"
+            ;;
+        esac
+        ;;
+      delivered)
+        _stage="done"
+        ;;
+      declined)
+        _stage="declined"
+        _detail="Declined on the other device"
+        ;;
+      'failed: '*)
+        _stage="failed"
+        _detail="${_l#failed: }"
+        ;;
+    esac
+  done <<EOF
+$(tail -c 4096 "$TX_LOG" 2>/dev/null | tr '\r' '\n' | sed '/^[[:space:]]*$/d')
+EOF
+
+  [ -n "$_stage" ] || return 0
+  case "$_stage" in
+    preparing|sending|asking) tx_active=1 ;;
+    *) tx_active=0 ;;
+  esac
+
+  # -1 keeps the ring indeterminate: the peer is known but no bytes are moving yet.
+  if [ "$_stage" = "sending" ] && [ "$_total" -eq 0 ]; then
+    _pct=-1
+  else
+    _pct="$(pct_of "$_bytes" "$_total")"
+  fi
+  [ "$_stage" = "done" ] && _pct=100
+
+  # A stage change goes out immediately; a percentage only once a second, and only if
+  # it moved. owly emits a progress line per chunk, which is far more than a card needs.
+  # Detail counts as a change: "Connecting…" -> "Accepted…" must reach the card even
+  # though the percentage has not moved yet.
+  if [ "$_stage" = "$txlog_stage" ] && [ "$_peer" = "$txlog_peer" ] &&
+     [ "$_pct" = "$txlog_pct" ] && [ "$_detail" = "$txlog_detail" ]; then
+    txlog_pending=0
+    return 0
+  fi
+  # Throttled, not dropped: keep the update pending so the next tick (which re-parses
+  # even without new bytes) still delivers it if the transfer stalls right here.
+  if [ "$_stage" = "$txlog_stage" ] && [ $((NOW_SECS - txlog_bcast)) -lt 1 ]; then
+    txlog_pending=1
+    return 0
+  fi
+  txlog_stage="$_stage"
+  txlog_peer="$_peer"
+  txlog_pct="$_pct"
+  txlog_detail="$_detail"
+  txlog_bcast="$NOW_SECS"
+  txlog_pending=0
+
+  if [ "$_stage" = "sending" ] && [ "$_total" -gt 0 ]; then
+    _detail="$(human_bytes "$_bytes") / $(human_bytes "$_total")"
+  fi
+  log "send $_stage to '$_peer' $_detail"
+  bcast -a "$APP.ACTION_SEND_PROGRESS" --es stage "$_stage" --es peer "$_peer" --es file "" \
+    --ei progress "$_pct" --es detail "$_detail" --el bytes "$_bytes" --el total "$_total"
+}
+
 # ── Idle auto-off ─────────────────────────────────────────────────────────────
 discoverable_since=0
 auto_off_rx_bytes=0
@@ -697,6 +827,7 @@ while true; do
   check_rx_status
   check_rx_log
   check_tx_status
+  check_tx_log
   if [ "$rx_active" = "1" ] || [ "$tx_active" = "1" ] ||
      [ -f "$RUN_DIR/standalone.pid" ] || [ -f "$RX_PID_FILE" ] || [ -f "$PENDING_FILE" ]; then
     if [ $((tick % 10)) -eq 0 ]; then

@@ -1106,7 +1106,12 @@ cmd_send() {
   fi
 
   rm -f "$RUN_DIR/send.cancelled"
-  out_file="$RUN_DIR/send.out.$$"
+  # Persistent, truncated per send: airdropd parses this file to drive the send card,
+  # because nothing else reports the send's progress (tx_status.tsv has no writer -
+  # patches/0007 is not applied by any build script). owly writes the search, the
+  # peer it picked, "\rN / M bytes" and the final delivered/declined/failed here.
+  out_file="$RUN_DIR/send.log"
+  : > "$out_file"
   rc=0
   # Every send pauses the station: with --mac there is no search, but the send
   # handshake still needs the monitor to hear the peer, which starves while a
@@ -1142,8 +1147,8 @@ cmd_send() {
   rm -f "$RUN_DIR/send.pid"
   wifi_resume_after_search
 
-  output="$(cat "$out_file" 2>/dev/null)"
-  rm -f "$out_file"
+  # Left in place for airdropd; \r turned into \n so the reported output is readable.
+  output="$(tr '\r' '\n' < "$out_file" 2>/dev/null)"
 
   was_cancelled=0
   if [ -f "$RUN_DIR/send.cancelled" ]; then
