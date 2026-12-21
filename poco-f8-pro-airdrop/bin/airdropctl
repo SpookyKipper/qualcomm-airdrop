@@ -131,7 +131,7 @@ RESTORE_ON_OFF="0"
 # ~7.9 KB aggregated MPDUs, which is why "OFDM 24 + A-MSDU" broke sending.
 SPEED_PROFILE="max"
 # Searching: pause the station so the monitor owns the radio (see docs 18.19).
-SEARCH_SECONDS="5"
+SEARCH_SECONDS="15"
 SEARCH_WIFI_OFF="1"
 
 normalize_channel() {
@@ -310,7 +310,7 @@ clamp_search_secs() {
   _s="$1"
   case "$_s" in ''|*[!0-9]*) _s="$SEARCH_SECONDS" ;; esac
   [ "$_s" -lt 1 ] && _s=1
-  [ "$_s" -gt 30 ] && _s=30
+  [ "$_s" -gt 60 ] && _s=60
   printf '%s' "$_s"
 }
 
@@ -936,7 +936,7 @@ cmd_set_config() {
         shift 2
         ;;
       --search-seconds)
-        SEARCH_SECONDS="$(clamp_search_secs "${2:-5}")"
+        SEARCH_SECONDS="$(clamp_search_secs "${2:-15}")"
         shift 2
         ;;
       --search-wifi-off)
@@ -1048,6 +1048,37 @@ cmd_browse() {
   fi
 }
 
+# One `owly send` attempt. $1 selects the target: mac | name | any. The rest are files.
+# A function because the search may be retried with a different selector, and the six
+# command lines that used to sit inline differed only in --to / --mac.
+_send_once() {
+  _sel="$1"
+  shift
+  if [ -n "$SEND_URL" ]; then
+    if [ "$_sel" = "mac" ]; then
+      HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" \
+        "$OWLY_BIN" send --iface awdl0 --name "$DEVICE_NAME" --no-ble --seconds "$SEND_SECONDS" --mac "$SEND_MAC" --url "$SEND_URL"
+    elif [ "$_sel" = "name" ]; then
+      HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" \
+        "$OWLY_BIN" send --iface awdl0 --name "$DEVICE_NAME" --no-ble --seconds "$SEND_SECONDS" --to "$SEND_NAME" --url "$SEND_URL"
+    else
+      HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" \
+        "$OWLY_BIN" send --iface awdl0 --name "$DEVICE_NAME" --no-ble --seconds "$SEND_SECONDS" --url "$SEND_URL"
+    fi
+    return
+  fi
+  if [ "$_sel" = "mac" ]; then
+    HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" \
+      "$OWLY_BIN" send --iface awdl0 --name "$DEVICE_NAME" --no-ble --seconds "$SEND_SECONDS" --mac "$SEND_MAC" "$@"
+  elif [ "$_sel" = "name" ]; then
+    HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" \
+      "$OWLY_BIN" send --iface awdl0 --name "$DEVICE_NAME" --no-ble --seconds "$SEND_SECONDS" --to "$SEND_NAME" "$@"
+  else
+    HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" \
+      "$OWLY_BIN" send --iface awdl0 --name "$DEVICE_NAME" --no-ble --seconds "$SEND_SECONDS" "$@"
+  fi
+}
+
 cmd_send() {
   target_name=""
   target_mac=""
@@ -1113,37 +1144,45 @@ cmd_send() {
   out_file="$RUN_DIR/send.log"
   : > "$out_file"
   rc=0
+  SEND_URL="$target_url"
+  SEND_SECONDS="$secs"
+  SEND_MAC="$target_mac"
+  SEND_NAME="$target_name"
   # Every send pauses the station: with --mac there is no search, but the send
   # handshake still needs the monitor to hear the peer, which starves while a
   # station shares the radio.
   trap 'wifi_resume_after_search' EXIT INT TERM
   wifi_suspend_for_search
-  if [ -n "$target_url" ]; then
-    if [ -n "$target_mac" ]; then
-      HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" \
-        "$OWLY_BIN" send --iface awdl0 --name "$DEVICE_NAME" --no-ble --seconds "$secs" --mac "$target_mac" --url "$target_url" > "$out_file" 2>&1 &
-    elif [ -n "$target_name" ]; then
-      HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" \
-        "$OWLY_BIN" send --iface awdl0 --name "$DEVICE_NAME" --no-ble --seconds "$secs" --to "$target_name" --url "$target_url" > "$out_file" 2>&1 &
-    else
-      HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" \
-        "$OWLY_BIN" send --iface awdl0 --name "$DEVICE_NAME" --no-ble --seconds "$secs" --url "$target_url" > "$out_file" 2>&1 &
-    fi
+
+  if [ -n "$target_name" ]; then
+    first_sel="name"
+  elif [ -n "$target_mac" ]; then
+    first_sel="mac"
   else
-    if [ -n "$target_mac" ]; then
-      HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" \
-        "$OWLY_BIN" send --iface awdl0 --name "$DEVICE_NAME" --no-ble --seconds "$secs" --mac "$target_mac" "$@" > "$out_file" 2>&1 &
-    elif [ -n "$target_name" ]; then
-      HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" \
-        "$OWLY_BIN" send --iface awdl0 --name "$DEVICE_NAME" --no-ble --seconds "$secs" --to "$target_name" "$@" > "$out_file" 2>&1 &
-    else
-      HOME="$CFG_DIR/home" XDG_STATE_HOME="$CFG_DIR/state" \
-        "$OWLY_BIN" send --iface awdl0 --name "$DEVICE_NAME" --no-ble --seconds "$secs" "$@" > "$out_file" 2>&1 &
-    fi
+    first_sel="any"
   fi
+
+  ( _send_once "$first_sel" "$@" ) >> "$out_file" 2>&1 &
   spid=$!
   echo "$spid" > "$RUN_DIR/send.pid"
   wait "$spid" || rc=$?
+
+  # owly compares the target name character for character (apostrophes aside) and the
+  # name we send came from peer_names.tsv, a cache - so one changed character, or a
+  # rename on the Apple side, sends the search looking for a device standing right
+  # there. owly names whoever did answer; when the failure looks like exactly that and
+  # we also know the peer's MAC, search again by MAC instead.
+  if [ "$rc" -ne 0 ] && [ -n "$target_mac" ] && [ -n "$target_name" ]; then
+    case "$(tr '\r' '\n' < "$out_file" 2>/dev/null)" in
+      *'answered, not'*|*'no such receiver found'*)
+        printf 'ctl: no match for "%s", retrying by MAC %s\n' "$target_name" "$target_mac" >> "$out_file"
+        ( _send_once mac "$@" ) >> "$out_file" 2>&1 &
+        spid=$!
+        echo "$spid" > "$RUN_DIR/send.pid"
+        wait "$spid" || rc=$?
+        ;;
+    esac
+  fi
   rm -f "$RUN_DIR/send.pid"
   wifi_resume_after_search
 

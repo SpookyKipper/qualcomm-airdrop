@@ -718,6 +718,32 @@ check_tx_log() {
         _stage="failed"
         _detail="${_l#failed: }"
         ;;
+      # A name that no longer matches still finds the device: owly says who answered,
+      # which is the difference between "asleep" and "renamed".
+      *'answered, not '*)
+        _stage="failed"
+        _detail="$_l"
+        ;;
+      # The search itself failed (no such receiver, no port, mDNS/radio error). owly
+      # ends with a single `Error: ...` line, so the card can say why instead of
+      # sitting on "Looking for device…" until the service gives up.
+      'Error: '*)
+        _stage="failed"
+        _detail="${_l#Error: }"
+        ;;
+      *"didn't open its port"*)
+        _stage="failed"
+        _detail="$_l"
+        ;;
+      # airdropctl's own retry marker, and owly knocking a known address.
+      'ctl: '*)
+        _stage="preparing"
+        _detail="Searching again by address…"
+        ;;
+      'trying AWDL peer '*)
+        _stage="preparing"
+        _detail="Trying the peer's address…"
+        ;;
     esac
   done <<EOF
 $(tail -c 4096 "$TX_LOG" 2>/dev/null | tr '\r' '\n' | sed '/^[[:space:]]*$/d')

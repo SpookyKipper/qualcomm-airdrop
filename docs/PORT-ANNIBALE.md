@@ -1675,3 +1675,52 @@ visible afterwards instead of leaving an Accept button that answers into a close
 Recovery without a new build: `kill $(cat /data/local/tmp/awdl/airdropd.pid)` and toggle AirDrop —
 `start_daemon` then launches the binary that is actually installed. Confirmed by the daemon's start
 line, which now carries the module version.
+
+### 18.22 "Looking for device…" forever, and why the app sent to a stale address (2026-12-20)
+
+Reported after 2.0.11: phone -> iPad leaves the card on "Looking for device…" and the file never
+arrives, while iPad -> phone is fine.
+
+Two independent defects, both on the send path only:
+
+1. **The card had no data source.** `check_tx_status` reads `tx_status.tsv`, whose only writer in the
+   tree was `cancel-send`; the real writer, `patches/0007`, is applied by no build script and does not
+   apply any more either (`git apply --check` at the pin conflicts in `owly-cli/src/airdrop.rs` after
+   0003–0006/0009–0011). Fixed in 2.0.12 by parsing `send.log`, which `owly send` was already writing:
+   `looking for …`, `sending to "iPad" at …`, `accepted`, `\rN / M bytes`, `delivered`/`declined`/`failed: …`.
+
+2. **The app never searched.** `AirDropController` preferred `--mac` over `--to` whenever the peer list
+   had a MAC, and `owly send --mac <mac>` does not look for anything: it derives a link-local address
+   from the MAC and knocks it for the whole window
+
+   ```rust
+   Some(mac) => {
+       let addr = SocketAddrV6::new(parse_mac(&mac)?.link_local(), AIRDROP_PORT, ...);
+       let receiver = knock(&sender, addr, Duration::from_secs(seconds)).await?...
+   ```
+
+   Apple devices randomise their AWDL address between sessions, and `peers.txt` outlives a session, so
+   the address being knocked can belong to nobody. The CLI never had this problem because it was always
+   invoked with `--to`. Evidence for the ordering, from §18.19: `browse` finds the peer 100 % of the time
+   with the station down, and `browse` is what `--to` uses.
+
+   Fixed in 2.0.13: the app passes **both** selectors, name first, and `airdropctl` retries by MAC only
+   if the name search fails *and* the failure looks like a name mismatch (`"iPad" answered, not
+   "Kipper iPad"` / `no such receiver found`). Sending both is free: the retry is skipped on any other
+   failure, so a genuine transfer error is not retried against a second address.
+
+Two supporting changes: the default search window was 5 s (`SEARCH_SECONDS`), which is shorter than a
+fixed-channel AWDL search plus a receiver that opens its port late, so it is now 15 s with the cap
+raised from 30 s to 60 s, and the app asks for 30 s explicitly. And the send parser now recognises
+`Error: …`, `"X" answered, not "Y"` and `didn't open its port`, so a failed search reaches the card as a
+reason instead of freezing at "Looking for device…" until the service gives up.
+
+Diagnosis on the device, without a new build — `send.log` survives:
+
+```sh
+su -c "tail -c 400 /data/local/tmp/awdl/send.log"
+# looking for "iPad" for 30 s...        -> search ran, peer never answered
+# trying AWDL peer aa:bb:cc:dd:ee:ff    -> --mac path, no search at all
+# sending to "iPad" at fe80::...        -> peer found; anything after this is transport
+# Error: no such receiver found         -> name no longer matches; retry by MAC applies
+```

@@ -109,6 +109,13 @@ data class SendResult(
 )
 
 object AirDropController {
+    /**
+     * How long `owly send` may look for the peer. The module's own default is 15 s; a
+     * fixed-channel AWDL search plus an Apple receiver that opens its port late can take
+     * longer, and the module clamps to 60.
+     */
+    private const val SEND_SEARCH_SECONDS = 30
+
     private val CTL_CANDIDATES = listOf(
         "/data/adb/modules/poco-f8-pro-airdrop/bin/airdropctl",
         "/data/adb/modules_update/poco-f8-pro-airdrop/bin/airdropctl",
@@ -375,25 +382,43 @@ object AirDropController {
         }
     }
 
+    /**
+     * How `airdropctl send` should address the peer.
+     *
+     * Name first, MAC second, and both when we have them:
+     *
+     * - `--to <name>` is the only selector that *searches*. owly browses `_airdrop._tcp`
+     *   and finds the receiver where it is now, which is what an Apple device advertises
+     *   while its share sheet is open.
+     * - `--mac <mac>` does not search at all. owly derives a link-local address from the
+     *   MAC and knocks it for the whole window, so it only works if that address is still
+     *   the peer's - and Apple devices randomise their AWDL address between sessions, so
+     *   a cached MAC from the peer list can be a dead end. Sending it as a *fallback*
+     *   lets airdropctl retry by address when the name no longer matches, and costs
+     *   nothing when the name is right.
+     */
+    private fun targetArgs(peer: AirDropPeer): String {
+        val parts = mutableListOf<String>()
+        if (peer.name.isNotBlank()) parts += "--to ${shellQuote(peer.name)}"
+        if (!peer.mac.isNullOrBlank()) parts += "--mac ${shellQuote(peer.mac)}"
+        return parts.joinToString(" ")
+    }
+
     suspend fun sendFiles(peer: AirDropPeer, filePaths: List<String>): SendResult {
         if (filePaths.isEmpty()) return SendResult(false, "No files to send")
-        val targetArgs = when {
-            !peer.mac.isNullOrBlank() -> "--mac ${shellQuote(peer.mac)}"
-            peer.name.isNotBlank() -> "--to ${shellQuote(peer.name)}"
-            else -> ""
-        }
         val quotedFiles = filePaths.joinToString(" ") { shellQuote(it) }
-        val res = runCtl("send $targetArgs -- $quotedFiles", timeoutMs = 2 * 60 * 60_000L)
+        val res = runCtl(
+            "send ${targetArgs(peer)} --seconds $SEND_SEARCH_SECONDS -- $quotedFiles",
+            timeoutMs = 2 * 60 * 60_000L,
+        )
         return parseSendResult(res)
     }
 
     suspend fun sendUrl(peer: AirDropPeer, url: String): SendResult {
-        val targetArgs = when {
-            !peer.mac.isNullOrBlank() -> "--mac ${shellQuote(peer.mac)}"
-            peer.name.isNotBlank() -> "--to ${shellQuote(peer.name)}"
-            else -> ""
-        }
-        val res = runCtl("send $targetArgs --url ${shellQuote(url)}", timeoutMs = 10 * 60_000L)
+        val res = runCtl(
+            "send ${targetArgs(peer)} --seconds $SEND_SEARCH_SECONDS --url ${shellQuote(url)}",
+            timeoutMs = 10 * 60_000L,
+        )
         return parseSendResult(res)
     }
 

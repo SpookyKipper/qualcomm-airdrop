@@ -138,5 +138,28 @@ n="$(ncasts)"
 check_tx_log
 eq "no repeat of an unchanged failure" "$n" "$(ncasts)"
 
+# 10. A name that no longer matches: owly says who answered instead.
+NOW_SECS=1015
+: > "$SENDLOG"
+printf 'looking for "Kipper iPad" for 30 s...\n"sending to "iPad" at 192.168.1.9:8771\n"iPad" answered, not "Kipper iPad"\n' > "$SENDLOG"
+txlog_log_size=0
+check_tx_log
+eq "renamed -> failed" failed "$(field es.stage)"
+eq "renamed -> names both sides" '"iPad" answered, not "Kipper iPad"' "$(field es.detail)"
+
+# 11. airdropctl's retry marker, then the search restarts by address.
+NOW_SECS=1016
+printf 'ctl: no match for "Kipper iPad", retrying by MAC aa:bb:cc:dd:ee:ff\n' >> "$SENDLOG"
+check_tx_log
+eq "retry marker -> preparing" preparing "$(field es.stage)"
+eq "retry marker -> detail" "Searching again by address…" "$(field es.detail)"
+
+# 12. owly's final error line, which is the only thing a failed search prints.
+NOW_SECS=1017
+printf 'Error: no such receiver found\n' >> "$SENDLOG"
+check_tx_log
+eq "Error line -> failed" failed "$(field es.stage)"
+eq "Error line -> reason" "no such receiver found" "$(field es.detail)"
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
