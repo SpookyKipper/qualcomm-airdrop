@@ -53,7 +53,7 @@ if [ -f "$MODDIR/xiaomi15-airdrop.apk" ] && [ ! -f "$CFG_DIR/.apk_installed" ]; 
   case "$out" in
     *Success*) touch "$CFG_DIR/.apk_installed" ;;
     *UPDATE_INCOMPATIBLE*|*signatures*)
-      pm uninstall com.th0rgal.razrairdrop >> "$LOG" 2>&1
+      pm uninstall com.spookysrv.annibale_airdrop >> "$LOG" 2>&1
       pm install "$MODDIR/xiaomi15-airdrop.apk" 2>&1 | grep -q Success && touch "$CFG_DIR/.apk_installed"
       ;;
   esac

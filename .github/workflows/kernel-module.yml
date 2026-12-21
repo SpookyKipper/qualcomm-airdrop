@@ -1,0 +1,286 @@
+name: Kernel module (annibale)
+
+# Builds and ABI-verifies qca_cld3_kiwi_v2-{baseline,awdl}.ko for the POCO F8 Pro
+# (annibale, OS4.0.6.0.XPKMIXM, kernel 6.6.118, kiwi_v2 5.2.1.119O), builds the static
+# ARM64 owly from source, and assembles the flashable Magisk/KernelSU bundle.
+#
+# Nothing is published: the run only uploads Actions artifacts. A draft GitHub release is
+# produced only when the workflow is dispatched with create_draft_release enabled.
+
+on:
+  workflow_dispatch:
+    inputs:
+      create_draft_release:
+        description: 'Create a draft release with the module, APK and bundle'
+        type: boolean
+        default: false
+  push:
+    paths:
+      - 'scripts/build/build_annibale_ko.sh'
+      - 'scripts/build/build_owly.sh'
+      - 'scripts/build/annibale_symvers.py'
+      - 'scripts/build/verify_ko_abi.py'
+      - 'scripts/build/gen_ddk_kbuild.py'
+      - 'scripts/build/package_annibale_bundle.sh'
+      - 'patches/annibale/**'
+      - 'poco-f8-pro-airdrop/**'
+      - 'stock-artifacts/annibale/Module.symvers'
+      - 'stock-artifacts/annibale/stock_ko_abi.json'
+      - '.github/workflows/kernel-module.yml'
+  pull_request:
+    paths:
+      - 'scripts/build/build_annibale_ko.sh'
+      - 'scripts/build/annibale_symvers.py'
+      - 'scripts/build/verify_ko_abi.py'
+      - 'patches/annibale/**'
+      - 'poco-f8-pro-airdrop/**'
+      - 'stock-artifacts/annibale/Module.symvers'
+      - 'stock-artifacts/annibale/stock_ko_abi.json'
+      - '.github/workflows/kernel-module.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: kernel-module-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ko + owly + bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    env:
+      WORK_DIR: ${{ github.workspace }}/work
+      OUT_DIR: ${{ github.workspace }}/work/out
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # The kernel tree plus the AOSP clang prebuilt need roughly 20 GB; the runner image
+      # wastes that much on toolchains this build never touches.
+      - name: Reclaim disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/share/boost \
+                      /opt/ghc /usr/share/swift /opt/hostedtoolcache/CodeQL || true
+          df -h /
+
+      - name: Install host tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq make bc cpio libelf-dev clang-18 llvm-18 lld-18
+          clang-18 --version
+          make --version | head -1
+
+      # clang-r510928 is ~1.5 GB and the pinned Xiaomi trees are re-cloned every run, so
+      # only the toolchain is cached.
+      - name: Restore toolchain cache
+        id: tc-cache
+        uses: actions/cache@v4
+        with:
+          path: work/toolchains
+          key: annibale-toolchain-clang-r510928-v1
+          restore-keys: |
+            annibale-toolchain-
+
+      # 569/569 exported symbols must be resolvable before compiling, otherwise the failure
+      # only shows up at insmod as "disagrees about version of symbol".
+      - name: Assemble and gate Module.symvers
+        run: |
+          mkdir -p work
+          python3 scripts/build/annibale_symvers.py \
+            --stock-dir stock-artifacts/annibale \
+            --out "$WORK_DIR/Module.symvers" \
+            --json "$WORK_DIR/symvers_gate.json"
+          cmp -s "$WORK_DIR/Module.symvers" stock-artifacts/annibale/Module.symvers \
+            && echo "symvers matches the committed table" \
+            || { echo "symvers differs from stock-artifacts/annibale/Module.symvers" >&2; exit 1; }
+
+      - name: Build owly (aarch64-musl)
+        env:
+          CLANG_BIN: /usr/bin/clang-18
+          AR_BIN: /usr/bin/llvm-ar-18
+        run: bash scripts/build/build_owly.sh
+
+      - name: Build and verify kernel module
+        run: bash scripts/build/build_annibale_ko.sh
+
+      # actions/cache only saves on a successful job, so a failure part-way through the
+      # build would throw away a 1.5 GB clang the next run has to re-fetch. Confirm the
+      # toolchain is complete before saving, so a half-finished fetch cannot poison it.
+      - name: Mark toolchain complete
+        id: tc-ready
+        if: always()
+        run: |
+          if [ -x work/toolchains/clang-r510928/bin/clang ] \
+             && [ -f work/toolchains/plat-build-tools/common/bison/m4sugar/m4sugar.m4 ] \
+             && [ -d work/toolchains/build-tools/include ]; then
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'toolchain incomplete; not saving cache'
+          fi
+
+      - name: Save toolchain cache
+        if: always() && steps.tc-ready.outputs.ready == 'true' && steps.tc-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: work/toolchains
+          key: annibale-toolchain-clang-r510928-v1
+
+      - name: Fetch companion APK from the app workflow
+        id: apk
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          run_id="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow android-app.yml \
+            --status success --branch "$GITHUB_REF_NAME" --limit 1 \
+            --json databaseId --jq '.[0].databaseId // empty')"
+          if [ -z "$run_id" ]; then
+            run_id="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow android-app.yml \
+              --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+          fi
+          if [ -z "$run_id" ]; then
+            echo "no successful android-app run yet; bundling without the APK" >&2
+            exit 1
+          fi
+          mkdir -p "$WORK_DIR/apk"
+          gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name airdrop-apk --dir "$WORK_DIR/apk"
+          ls -l "$WORK_DIR/apk"
+          sha256sum "$WORK_DIR/apk"/*.apk
+          # Recorded so a bundle can be traced back to the app build it embedded: the APK is
+          # debug-signed and not byte-reproducible, so its hash differs on every app run.
+          echo "$run_id" > "$WORK_DIR/apk_run_id.txt"
+
+      - name: Package bundle
+        env:
+          BUILD_OUT: ${{ github.workspace }}/work/out
+          KO_PATH: ${{ github.workspace }}/work/out/qca_cld3_kiwi_v2-awdl.ko
+          OWLY_PATH: ${{ github.workspace }}/work/out/owly-aarch64-musl
+          APK_PATH: ${{ steps.apk.outcome == 'success' && 'work/apk/poco-f8-pro-airdrop.apk' || '' }}
+        run: |
+          bash scripts/build/package_annibale_bundle.sh
+          ls -lh "$OUT_DIR"
+
+      - name: Verify bundle contents
+        env:
+          EXPECT_APK: ${{ steps.apk.outcome == 'success' && '1' || '' }}
+        run: |
+          zip="$(ls "$OUT_DIR"/poco-f8-pro-airdrop-magisk-*.zip)"
+          unzip -l "$zip"
+          rm -rf /tmp/bundle-check && mkdir -p /tmp/bundle-check
+          unzip -q "$zip" -d /tmp/bundle-check
+          test -x /tmp/bundle-check/bin/owly
+          test -x /tmp/bundle-check/bin/airdropctl
+          test -x /tmp/bundle-check/bin/airdropd
+          test -x /tmp/bundle-check/META-INF/com/google/android/update-binary
+          if [ -n "${EXPECT_APK:-}" ]; then
+            test -f /tmp/bundle-check/poco-f8-pro-airdrop.apk \
+              || { echo 'ERROR: APK was fetched but is not in the bundle' >&2; exit 1; }
+          fi
+          ( cd /tmp/bundle-check && sha256sum -c SHA256SUMS.txt )
+          python3 -c "
+          import re, sys
+          d = open('/tmp/bundle-check/qca_cld3_kiwi_v2-awdl.ko','rb').read()
+          m = re.search(rb'vermagic=([^\x00]+)', d)
+          v = m.group(1).decode() if m else ''
+          print('vermagic:', v)
+          expected = '6.6.118-android15-8-g0908354dac1b-ab16143355-4k SMP preempt mod_unload modversions aarch64'
+          sys.exit(0 if v == expected else 1)
+          "
+
+      - name: ABI gate summary
+        run: |
+          python3 - > "$WORK_DIR/abi_summary.txt" <<'PY'
+          import glob
+          import json
+          import os
+
+          out = os.environ['OUT_DIR']
+          for path in sorted(glob.glob(os.path.join(out, '*_abi_report.json'))):
+              d = json.load(open(path))
+              checks = d.get('checks', {})
+              failed = [k for k, v in checks.items() if not v]
+              print('%-24s %s  (%d/%d checks)' % (
+                  os.path.basename(path), d.get('status'),
+                  len(checks) - len(failed), len(checks)))
+              for key in failed:
+                  print('    FAILED: %s' % key)
+          PY
+          cat "$WORK_DIR/abi_summary.txt"
+
+      - name: Summarise
+        run: |
+          {
+            echo '### annibale kernel module'
+            echo
+            echo '| file | size | sha256 |'
+            echo '|---|---|---|'
+            for f in "$OUT_DIR"/*.ko "$OUT_DIR"/*.zip; do
+              [ -f "$f" ] || continue
+              printf '| %s | %s B | `%s` |\n' "$(basename "$f")" "$(stat -c%s "$f")" "$(sha256sum "$f" | cut -d' ' -f1)"
+            done
+            echo
+            if [ -f "$WORK_DIR/apk_run_id.txt" ]; then
+              echo "Companion APK from android-app run $(cat "$WORK_DIR/apk_run_id.txt"):"
+              echo
+              echo '```'
+              sha256sum "$WORK_DIR/apk"/*.apk 2>/dev/null || echo 'no APK staged'
+              echo '```'
+              echo
+            else
+              echo '_Bundled without the companion APK._'
+              echo
+            fi
+            echo '<details><summary>ABI gate</summary>'
+            echo
+            echo '```'
+            cat "$WORK_DIR/abi_summary.txt"
+            echo '```'
+            echo
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload module artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: annibale-kernel-module
+          path: |
+            work/out/*.ko
+            work/out/*_abi_report.json
+            work/out/*.zip
+            work/Module.symvers
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Create draft release
+        if: github.event_name == 'workflow_dispatch' && inputs.create_draft_release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="$(grep -E '^version=' poco-f8-pro-airdrop/module.prop | head -n1 | cut -d= -f2)"
+          tag="annibale-v${version}"
+          mkdir -p release && cp "$OUT_DIR"/*.ko "$OUT_DIR"/*.zip release/
+          cp "$OUT_DIR"/*_abi_report.json release/ 2>/dev/null || true
+          cp stock-artifacts/annibale/Module.symvers release/Module.symvers
+          [ -f "$WORK_DIR/apk/poco-f8-pro-airdrop.apk" ] && cp "$WORK_DIR/apk/poco-f8-pro-airdrop.apk" release/
+          ( cd release && sha256sum * | tee SHA256SUMS.txt )
+          cat > /tmp/release-notes.md <<'__NOTES__'
+          POCO F8 Pro (`annibale`) Native AirDrop module, built from the Xiaomi `annibale-w-oss`
+          OSS trees pinned in `docs/PORT-ANNIBALE.md`.
+
+          - `qca_cld3_kiwi_v2-awdl.ko` — AWDL + monitor coexistence, ABI-gated against the stock driver
+          - `qca_cld3_kiwi_v2-baseline.ko` — unpatched control build from the same tree
+          - `poco-f8-pro-airdrop-magisk-*.zip` — flashable Magisk/KernelSU bundle (module + `owly` + APK)
+          - `poco-f8-pro-airdrop.apk` — companion app (`com.spookysrv.annibale_airdrop`)
+
+          Verify against `SHA256SUMS.txt`. Nothing under `/vendor`, `/vendor_dlkm` or `/boot` is touched;
+          the stock driver is replaced in RAM only, so a reboot rolls back.
+
+          This is a draft: it has not been validated on hardware yet.
+          __NOTES__
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft \
+            --title "POCO F8 Pro (annibale) v${version}" \
+            --notes-file /tmp/release-notes.md release/*
+          echo "draft release: $tag" >> "$GITHUB_STEP_SUMMARY"

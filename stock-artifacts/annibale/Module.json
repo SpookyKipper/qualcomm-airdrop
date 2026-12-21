@@ -1,0 +1,52 @@
+{
+  "stock_dir": "/workspace/github__SpookyKipper__qualcomm-airdrop/stock-artifacts/annibale",
+  "crc_width": 4,
+  "total_symbols": 9666,
+  "vmlinux_symbols": 9116,
+  "vmlinux_used": 9116,
+  "vendor_symbols": 543,
+  "vendor_per_module": {
+    "cfg80211": 150,
+    "cnss2": 74,
+    "cnss_nl": 3,
+    "cnss_prealloc": 7,
+    "cnss_utils": 16,
+    "ipam": 293
+  },
+  "vendor_overrides_vmlinux": [],
+  "backfilled": {
+    "qcom_iommu_get_mappings_configuration": {
+      "crc": "0xc7f66d49",
+      "module": "lib/modules/qcom_iommu_util"
+    },
+    "walt_get_cpus_taken": {
+      "crc": "0xd9ed5dcf",
+      "module": "lib/modules/sched-walt"
+    },
+    "qcom_va_md_register": {
+      "crc": "0x7c62ee4d",
+      "module": "lib/modules/qcom_va_minidump"
+    },
+    "qcom_va_md_unregister": {
+      "crc": "0xb9ef4737",
+      "module": "lib/modules/qcom_va_minidump"
+    },
+    "qcom_va_md_add_region": {
+      "crc": "0x0fc85ce1",
+      "module": "lib/modules/qcom_va_minidump"
+    },
+    "get_hw_version_platform": {
+      "crc": "0x4766f8d8",
+      "module": "lib/modules/hwid"
+    },
+    "get_hw_country_version": {
+      "crc": "0x1b138c6d",
+      "module": "lib/modules/hwid"
+    }
+  },
+  "stock_versions": 569,
+  "missing": [],
+  "crc_mismatches": {},
+  "gate": "569 0 0",
+  "gate_pass": true
+}

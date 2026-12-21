@@ -1,0 +1,52 @@
+diff --git a/crates/owly-airdrop/src/driver/mdns.rs b/crates/owly-airdrop/src/driver/mdns.rs
+--- a/crates/owly-airdrop/src/driver/mdns.rs
++++ b/crates/owly-airdrop/src/driver/mdns.rs
+@@ -16,6 +16,38 @@
+     self, Announcer, Browser, Burst, MDNS_GROUP, MDNS_PORT, Message, Service,
+ };
+ 
++/// Keeps the socket on `index` whatever the routing table says, so a VPN with a
++/// default route cannot capture mDNS while the AWDL peers keep showing up.
++#[cfg(target_os = "linux")]
++fn pin_to_interface(socket: &Socket, index: u32) -> io::Result<()> {
++    use std::os::fd::AsRawFd;
++
++    const SO_BINDTOIFINDEX: nix::libc::c_int = 62;
++
++    let value = index as nix::libc::c_int;
++    // SAFETY: a valid socket fd, and the value and its length match what
++    // SO_BINDTOIFINDEX expects (an int holding an interface index).
++    #[allow(unsafe_code)]
++    let rc = unsafe {
++        nix::libc::setsockopt(
++            socket.as_raw_fd(),
++            nix::libc::SOL_SOCKET,
++            SO_BINDTOIFINDEX,
++            std::ptr::addr_of!(value).cast(),
++            std::mem::size_of_val(&value) as nix::libc::socklen_t,
++        )
++    };
++    if rc != 0 {
++        return Err(io::Error::last_os_error());
++    }
++    Ok(())
++}
++
++#[cfg(not(target_os = "linux"))]
++fn pin_to_interface(_socket: &Socket, _index: u32) -> io::Result<()> {
++    Ok(())
++}
++
+ /// Minimum gap between externally triggered announcement bursts.
+ const TRIGGER_COOLDOWN: Duration = Duration::from_millis(250);
+ 
+@@ -96,6 +128,9 @@
+         #[cfg(all(unix, not(target_os = "solaris"), not(target_os = "illumos")))]
+         socket.set_reuse_port(true)?;
+         socket.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, MDNS_PORT)).into())?;
++        if let Err(e) = pin_to_interface(&socket, self.scope_id) {
++            tracing::warn!(error = %e, "mDNS socket stays on the default route");
++        }
+         socket.join_multicast_v6(&MDNS_GROUP, self.scope_id)?;
+         socket.set_multicast_if_v6(self.scope_id)?;
+         socket.set_multicast_hops_v6(255)?;

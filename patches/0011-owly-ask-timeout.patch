@@ -1,0 +1,32 @@
+diff --git a/crates/owly-cli/src/airdrop.rs b/crates/owly-cli/src/airdrop.rs
+index 7b0b15c..8fa66ea 100644
+--- a/crates/owly-cli/src/airdrop.rs
++++ b/crates/owly-cli/src/airdrop.rs
+@@ -40,6 +40,11 @@ const AIRDROP_PORTS: [u16; 2] = [8770, 8771];
+ /// (docs/implementation.md, NET-4). A host firewall that blocks the
+ /// port is the first reason a phone never lists us.
+ const RECEIVE_PORT: u16 = 8771;
++
++/// How long an incoming offer waits for an answer on stdin before owly declines it
++/// (ASK-2). owly ships 15 s, which is not enough time to see a notification, unlock
++/// the phone and tap Accept, so it matches the Android island card's own 120 s.
++const ASK_TIMEOUT_SECS: u64 = 120;
+ const STANDALONE_PEERS_FILE: &str = "/data/local/tmp/awdl/peers.txt";
+ /// Default periodic unsolicited mDNS re-announcement pause (seconds) when running
+ /// `owly receive` on standalone AWDL or without an owlyd D-Bus lease.
+@@ -871,8 +876,13 @@ async fn run_receiver(
+                     continue;
+                 }
+                 eprint!("accept? [y/N] ");
+-                // ASK-2: the receiver declines by itself after 15 s.
+-                let answer = tokio::time::timeout(Duration::from_secs(15), stdin.next_line()).await;
++                // ASK-2: the receiver declines by itself after the ask window.
++                // Raise it from owly's 15 s: a human has to notice a notification,
++                // unlock and tap, and the Android island card already expires at
++                // 120 s, so this keeps the two ends in step.
++                let answer =
++                    tokio::time::timeout(Duration::from_secs(ASK_TIMEOUT_SECS), stdin.next_line())
++                        .await;
+                 match answer {
+                     Ok(Ok(Some(line))) if line.trim().eq_ignore_ascii_case("y") => request.accept(),
+                     Ok(_) => request.decline(),
